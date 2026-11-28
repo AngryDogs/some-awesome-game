@@ -34,6 +34,9 @@ pub struct ShieldShape {
     pub y: f32,
     pub rx: f32,
     pub ry: f32,
+    /// Vertical radius; 0 means derived from the other two (line-art hulls are flat).
+    #[serde(default)]
+    pub height: f32,
 }
 
 #[derive(Deserialize, Clone, Debug)]

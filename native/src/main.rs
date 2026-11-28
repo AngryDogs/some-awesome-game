@@ -3,10 +3,12 @@
 //! Vulkan on Linux). Every asset is embedded in the executable.
 
 mod data;
+mod fx;
 mod hud;
 mod meshes;
 mod models;
 mod profile;
+mod shipgen;
 mod sim;
 mod sound;
 mod testdrive;
@@ -102,6 +104,7 @@ fn main() {
                     visuals::sync_ships,
                     visuals::update_ship_fx,
                     visuals::sync_particles,
+                    visuals::update_flash_lights,
                     visuals::draw_lines,
                     visuals::update_gate_visuals,
                     visuals::spin,
@@ -121,6 +124,8 @@ fn main() {
             ),
         )
         ;
+    // The game's own shaders (hull plating, rock, shields, hyperspace).
+    fx::plugin(&mut app);
     // Fonts must exist before the first OnEnter(Menu), which runs ahead of Startup.
     let font = app.world_mut().resource_mut::<Assets<Font>>().add(ui::title_font());
     app.insert_resource(ui::Fonts { title: font }).init_state::<Screen>();
@@ -149,8 +154,7 @@ fn start_flight(mut sim: ResMut<Sim>, profile: Res<Profile>, mut overlay: ResMut
     sounds.play("door", 0.6, 1.0);
 }
 
-/// Mouse steering: an aim-only zone around the centre of the screen; outside it the
-/// ship turns toward the cursor. Keyboard for thrust, strafe, lift and roll.
+/// Keyboard flies the ship; the mouse aims the weapons.
 #[allow(clippy::too_many_arguments)]
 fn flight_input(
     keys: Res<ButtonInput<KeyCode>>,
@@ -184,16 +188,8 @@ fn flight_input(
         sim.controls = c;
         return;
     }
-    let (w, h) = (window.width(), window.height());
+    // The mouse only aims: the guns, missiles and turrets go where the cursor points.
     if let Some(m) = cursor {
-        let offset = Vec2::new(m.x - w / 2.0, m.y - h / 2.0) / (h * 0.42);
-        let r = offset.length();
-        let dead = 0.1;
-        if r > dead {
-            let k = ((r - dead) / (1.0 - dead)).min(1.0) / r;
-            c.yaw = offset.x * k;
-            c.pitch = -offset.y * k;
-        }
         if let Ok((cam, gt)) = camera.single() {
             if let Ok(ray) = cam.viewport_to_world(gt, m) {
                 let (dist, hit) = sim.raycast(ray.origin, *ray.direction, 4000.0, Some(Side::Player));
@@ -203,16 +199,18 @@ fn flight_input(
             }
         }
     }
+    // The ship flies on the keyboard only.
     let axis = |pos: &[KeyCode], neg: &[KeyCode]| -> f32 {
         let p = pos.iter().any(|k| keys.pressed(*k)) as i32 as f32;
         let n = neg.iter().any(|k| keys.pressed(*k)) as i32 as f32;
         p - n
     };
-    c.thrust = axis(&[KeyCode::KeyW, KeyCode::ArrowUp], &[KeyCode::KeyS, KeyCode::ArrowDown]) + test.thrust;
-    c.strafe = axis(&[KeyCode::KeyD], &[KeyCode::KeyA]);
-    c.lift = axis(&[KeyCode::KeyR, KeyCode::Space], &[KeyCode::KeyF, KeyCode::ControlLeft]);
+    c.thrust = axis(&[KeyCode::KeyW], &[KeyCode::KeyS]) + test.thrust;
+    c.yaw = axis(&[KeyCode::KeyD], &[KeyCode::KeyA]);
+    c.pitch = axis(&[KeyCode::ArrowUp], &[KeyCode::ArrowDown]);
     c.roll = axis(&[KeyCode::KeyE], &[KeyCode::KeyQ]);
-    c.yaw += axis(&[KeyCode::ArrowRight], &[KeyCode::ArrowLeft]);
+    c.strafe = axis(&[KeyCode::ArrowRight], &[KeyCode::ArrowLeft]);
+    c.lift = axis(&[KeyCode::KeyR, KeyCode::Space], &[KeyCode::KeyF, KeyCode::ControlLeft]);
     c.fire = buttons.pressed(MouseButton::Left) || test.fire;
     c.missiles = buttons.pressed(MouseButton::Right) || keys.pressed(KeyCode::ShiftLeft) || test.missiles;
     sim.controls = c;

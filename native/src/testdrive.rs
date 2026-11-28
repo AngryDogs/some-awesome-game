@@ -24,6 +24,7 @@ pub struct Script {
     step: usize,
     clock: f32,
     dial_shot: bool,
+    kawoosh_shot: bool,
 }
 
 /// Parks a ship with no pilot and lowered shields, for the model parade screenshots.
@@ -73,6 +74,10 @@ pub fn drive(
         script.dial_shot = true;
         shot(&mut commands, "04a-dialing");
     }
+    if script.step == 6 && !script.kawoosh_shot && sim.gate.state == GateState::Kawoosh && sim.gate.kawoosh > 0.2 {
+        script.kawoosh_shot = true;
+        shot(&mut commands, "04b-kawoosh");
+    }
     if script.step >= wait.len() || script.clock < wait[script.step] {
         return;
     }
@@ -108,17 +113,18 @@ pub fn drive(
             sim.ships.truncate(1);
             let g = sim.gate.pos;
             let p = sim.player_mut();
-            p.pos = g + Vec3::new(0.0, 0.0, -420.0);
+            // In front of the gate (the kawoosh bursts out of the front, toward +Z).
+            p.pos = g + Vec3::new(150.0, 30.0, 230.0);
             p.vel = Vec3::ZERO;
-            p.rot = Quat::from_rotation_arc(Vec3::X, Vec3::Z);
+            p.rot = Quat::from_rotation_arc(Vec3::X, (g - p.pos).normalize());
             sim.dial("abydos");
         }
         6 => shot(&mut commands, "04-gate-open"),
         7 => {
             let g = sim.gate.pos;
             let p = sim.player_mut();
-            p.pos = g + Vec3::new(0.0, 0.0, -30.0);
-            p.vel = Vec3::Z * 200.0;
+            p.pos = g + Vec3::new(0.0, 0.0, 30.0);
+            p.vel = -Vec3::Z * 200.0;
         }
         8 => shot(&mut commands, "05-wormhole"),
         9 => shot(&mut commands, "06-arrival"),
@@ -168,8 +174,8 @@ pub fn drive(
             sim.ships.truncate(1);
             rig.zoom = 0.55;
             let base = sim.player().pos;
-            for (i, hull) in ["x303", "x304", "hatak"].iter().enumerate() {
-                park(&mut sim, hull, base + Vec3::new(1250.0, 0.0, -560.0 + i as f32 * 560.0), Vec3::new(-0.35, 0.0, 1.0));
+            for (i, hull) in ["x303", "x304", "hatak", "aurora", "asgard"].iter().enumerate() {
+                park(&mut sim, hull, base + Vec3::new(1500.0, 0.0, -1100.0 + i as f32 * 550.0), Vec3::new(-0.35, 0.0, 1.0));
             }
         }
         18 => shot(&mut commands, "12-capitals"),

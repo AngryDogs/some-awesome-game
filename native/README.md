@@ -111,13 +111,15 @@ Stargate, or by hyperdrive on the bigger ships.
 
 | Input | Action |
 | --- | --- |
-| Mouse | Steer. The ring around the centre of the screen only aims; move the cursor further out to turn. |
+| Mouse | Aim the guns, turrets and missiles (the ship is flown with the keyboard) |
 | Left mouse | Fire guns |
 | Right mouse / Shift | Missiles and drones |
 | W / S | Thrust / reverse |
-| A / D | Strafe |
+| A / D | Turn left / right |
+| Up / Down arrows | Nose up / down |
+| Q / E | Roll left / right |
+| Left / Right arrows | Strafe |
 | R / F (Space / Ctrl) | Up / down |
-| Q / E | Roll |
 | X | Stabilizer on/off |
 | H | Shields up/down (lower them to collect ore with the tractor) |
 | T | Target mode: ships, asteroids or both (needs a guidance module) |

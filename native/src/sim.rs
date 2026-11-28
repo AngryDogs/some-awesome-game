@@ -191,10 +191,14 @@ pub struct Ship {
     pub beaming: bool,
     pub counted: bool,
     pub shield_level: f32,
+    /// Recent shield impacts: direction on the unit shell (ship frame) and age 0..1.
+    pub shield_hits: Vec<(Vec3, f32)>,
 }
 
 impl Ship {
-    pub fn new(id: u64, stats: ShipStats, side: Side) -> Ship {
+    pub fn new(id: u64, mut stats: ShipStats, side: Side) -> Ship {
+        // Ships drawn with an imported model get a shield that encloses the whole model.
+        crate::models::fit_shield(&mut stats.hull);
         let u = stats.hull.module_scale;
         let turrets = stats
             .modules
@@ -217,7 +221,7 @@ impl Ship {
             weapons_off: HashSet::new(), auto_target: true, target_mode: TargetMode::Both, damage_scale: 1.0, immunity: 1.5,
             hit_cooldown: 0.0, since_hit: SHIELD_REGEN_DELAY, shield_flash: 0.0, hull_flash: 0.0, salvo_cooldown: 0.0,
             next_launcher: 0, thrust_level: 0.0, turrets, launchers, missile_lock: None, level: 1, bounty: 0, ai: None,
-            firing: false, minigun_firing: false, beaming: false, counted: false, shield_level: 0.0,
+            firing: false, minigun_firing: false, beaming: false, counted: false, shield_level: 0.0, shield_hits: Vec::new(),
         }
     }
 
@@ -245,7 +249,23 @@ impl Ship {
     /// Shield ellipsoid: centre and radii in the ship frame.
     pub fn shield_shape(&self) -> (Vec3, Vec3) {
         let s = &self.stats.hull.shield;
-        (Vec3::new(s.x, 0.0, s.y), Vec3::new(s.rx, (s.rx.min(s.ry) * 0.7).max(8.0), s.ry))
+        let height = if s.height > 0.0 { s.height } else { (s.rx.min(s.ry) * 0.7).max(8.0) };
+        (Vec3::new(s.x, 0.0, s.y), Vec3::new(s.rx, height, s.ry))
+    }
+    /// Remember where something struck the shield, for the ripple effect.
+    pub fn register_shield_hit(&mut self, world: Vec3) {
+        let (c, radii) = self.shield_shape();
+        let local = (self.rot.inverse() * (world - self.pos) - c) / radii;
+        let dir = local.normalize_or(Vec3::X);
+        // A new hit close to a fresh one just restarts it.
+        if let Some(h) = self.shield_hits.iter_mut().find(|h| h.0.dot(dir) > 0.995 && h.1 < 0.15) {
+            h.1 = 0.0;
+            return;
+        }
+        self.shield_hits.push((dir, 0.0));
+        if self.shield_hits.len() > crate::fx::SHIELD_HITS {
+            self.shield_hits.remove(0);
+        }
     }
     /// Is a sphere (point p, radius r) touching the shield bubble? Returns the outward normal.
     pub fn shield_contact(&self, p: Vec3, r: f32) -> Option<(Vec3, f32)> {
@@ -412,6 +432,18 @@ pub struct Particle {
     pub color: [f32; 3],
     pub glow: f32,
     pub drag: f32,
+    /// A tumbling rock chunk (spin rate), rather than a spark or a puff of dust (0).
+    pub debris: f32,
+}
+
+/// A brief burst of light where something hit or blew up.
+#[derive(Clone, Debug)]
+pub struct Flash {
+    pub pos: Vec3,
+    pub range: f32,
+    pub color: [f32; 3],
+    pub life: f32,
+    pub max_life: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -508,6 +540,9 @@ pub struct Sim {
     pub hold_full_warned: bool,
     pub system_changed: bool,
     pub explosions: Vec<(Vec3, f32)>,
+    /// The hyperspace window a ship just came out of: position, facing, size, age (s).
+    pub exit_window: Option<(Vec3, Vec3, f32, f32)>,
+    pub flashes: Vec<Flash>,
 }
 
 impl Sim {
@@ -521,6 +556,8 @@ impl Sim {
             tractor_count: 0, can_dock: false, near_dhd: false, controls: Controls::default(), seed: profile.seed,
             dormant: HashMap::new(), seen: HashSet::new(), active: HashSet::new(), hold_full_warned: false, system_changed: true,
             explosions: vec![],
+            exit_window: None,
+            flashes: vec![],
         };
         sim.enter_system("lantea", None);
         sim
@@ -583,7 +620,11 @@ impl Sim {
                 p.pos = gate_pos + Vec3::new(a.cos() * 1400.0, 200.0, a.sin() * 1400.0);
                 let toward = (gate_pos - p.pos).normalize();
                 p.rot = Quat::from_rotation_arc(Vec3::X, toward);
-                p.vel = toward * 240.0;
+                // Out of hyperspace at speed, through a window that closes behind the ship.
+                p.vel = toward * 520.0;
+                let size = p.radius() * 2.2 + 60.0;
+                let at = p.pos - toward * (p.radius() * 0.5);
+                self.exit_window = Some((at, toward, size, 0.0));
             }
             _ => {
                 p.pos = Vec3::new(CITY_SHIELD + 140.0 + p.stats.hull.radius * 1.6, 60.0, 0.0);
@@ -706,7 +747,7 @@ impl Sim {
             let d = Vec3::new(rng.gen::<f32>() - 0.5, rng.gen::<f32>() - 0.5, rng.gen::<f32>() - 0.5).normalize_or(Vec3::Y);
             self.particles.push(Particle {
                 pos, vel: vel + d * rng.gen_range(min_speed..max_speed.max(min_speed + 0.1)), life: life * rng.gen_range(0.6..1.2),
-                size: size * rng.gen_range(0.7..1.3), grow: 0.0, color, glow, drag: 1.0,
+                size: size * rng.gen_range(0.7..1.3), grow: 0.0, color, glow, drag: 1.0, debris: 0.0,
             });
         }
     }
@@ -715,14 +756,35 @@ impl Sim {
         let mut rng = rand::thread_rng();
         for _ in 0..count {
             let d = Vec3::new(rng.gen::<f32>() - 0.5, rng.gen::<f32>() - 0.5, rng.gen::<f32>() - 0.5);
-            self.particles.push(Particle { pos, vel: vel + d * 70.0, life: rng.gen_range(1.0..2.4), size, grow: size * 0.8, color, glow: 0.0, drag: 0.7 });
+            self.particles.push(Particle { pos, vel: vel + d * 70.0, life: rng.gen_range(1.0..2.4), size, grow: size * 0.8, color, glow: 0.0, drag: 0.7 , debris: 0.0});
+        }
+    }
+
+    /// Rock chunks thrown off an asteroid.
+    pub fn debris(&mut self, pos: Vec3, vel: Vec3, count: usize, speed: f32, size: f32) {
+        let mut rng = rand::thread_rng();
+        for _ in 0..count {
+            let d = Vec3::new(rng.gen::<f32>() - 0.5, rng.gen::<f32>() - 0.5, rng.gen::<f32>() - 0.5).normalize_or(Vec3::Y);
+            self.particles.push(Particle {
+                pos: pos + d * size, vel: vel + d * speed * rng.gen_range(0.4..1.2), life: rng.gen_range(1.4..3.2),
+                size: size * rng.gen_range(0.4..1.4), grow: 0.0, color: [0.5, 0.46, 0.42], glow: 0.0, drag: 0.15,
+                debris: rng.gen_range(1.5..7.0),
+            });
+        }
+    }
+
+    pub fn flash(&mut self, pos: Vec3, range: f32, color: [f32; 3], life: f32) {
+        self.flashes.push(Flash { pos, range, color, life, max_life: life });
+        if self.flashes.len() > 24 {
+            self.flashes.remove(0);
         }
     }
 
     pub fn explosion(&mut self, pos: Vec3, vel: Vec3, size: f32, color: [f32; 3]) {
+        self.flash(pos, 120.0 + size * 8.0, color, 0.45);
         self.spark(pos, vel, (12.0 + size * 0.6) as usize, 30.0, 60.0 + size * 5.0, 0.7, 5.0 + size * 0.12, color, 3.0);
         self.spark(pos, vel, (10.0 + size * 0.4) as usize, 80.0, 180.0 + size * 6.0, 0.7, 2.0, [1.0, 0.86, 0.63], 4.0);
-        self.particles.push(Particle { pos, vel: Vec3::ZERO, life: 0.35, size: size * 0.8 + 10.0, grow: size * 2.0, color: [1.0, 0.95, 0.85], glow: 6.0, drag: 0.0 });
+        self.particles.push(Particle { pos, vel: Vec3::ZERO, life: 0.35, size: size * 0.8 + 10.0, grow: size * 2.0, color: [1.0, 0.95, 0.85], glow: 6.0, drag: 0.0 , debris: 0.0});
         self.dust(pos, vel * 0.5, (4.0 + size * 0.15) as usize, 10.0 + size * 0.2, [0.43, 0.41, 0.39]);
         self.explosions.push((pos, size));
     }
@@ -903,6 +965,10 @@ impl Sim {
             p.size += p.grow * dt;
         }
         self.particles.retain(|p| p.life > 0.0);
+        for f in self.flashes.iter_mut() {
+            f.life -= dt;
+        }
+        self.flashes.retain(|f| f.life > 0.0);
         if self.particles.len() > 2500 {
             let excess = self.particles.len() - 2500;
             self.particles.drain(0..excess);
@@ -925,6 +991,10 @@ impl Sim {
             s.hit_cooldown -= dt;
             s.immunity -= dt;
             s.shield_flash -= dt;
+            for h in s.shield_hits.iter_mut() {
+                h.1 += dt / 0.9;
+            }
+            s.shield_hits.retain(|h| h.1 < 1.0);
             s.hull_flash -= dt;
             s.salvo_cooldown -= dt;
             s.since_hit += dt;
@@ -1121,7 +1191,7 @@ impl Sim {
         s.vel -= dir * 0.8 / mass;
         let start = p + dir * barrel;
         self.bullets.push(Bullet { pos: start, prev: start, vel: dir * speed, damage, kind: Kind::Bullet, side, life: 1.6, age: 0.0, splash: 0.0, mass: 1.2, dead: false });
-        self.particles.push(Particle { pos: start, vel, life: 0.05, size: 6.0, grow: 0.0, color: [1.0, 0.86, 0.6], glow: 5.0, drag: 0.0 });
+        self.particles.push(Particle { pos: start, vel, life: 0.05, size: 6.0, grow: 0.0, color: [1.0, 0.86, 0.6], glow: 5.0, drag: 0.0 , debris: 0.0});
         if side == Side::Player || rand::random::<f32>() < 0.3 {
             sounds.play_limited("railgun", if side == Side::Player { 0.45 } else { 0.25 }, 0.94 + rand::random::<f32>() * 0.12, 0.035, now);
         }
@@ -1195,6 +1265,9 @@ impl Sim {
             match target {
                 Target::Ship(id) => {
                     if let Some(i) = self.ships.iter().position(|s| s.id == id) {
+                        if self.ships[i].shield_up() && rand::random::<f32>() < 0.12 {
+                            self.ships[i].register_shield_hit(end);
+                        }
                         self.damage_ship(i, damage * Kind::Beam.ship_factor(), Some(Kind::Beam), true, sounds);
                     }
                 }
@@ -1361,6 +1434,13 @@ impl Sim {
         let out = (point - rpos).normalize_or(-dir);
         self.rocks[i].flash = 0.08;
         self.dust(point, rvel + out * 20.0, (2.0 + damage).min(10.0) as usize, 7.0 + damage * 0.4, tint);
+        // Chips of rock fly off; heavier hits throw more and bigger ones, and light up the rock.
+        let chips = if kind == Kind::Beam { (rand::random::<f32>() < 0.15) as usize } else { (1.0 + damage * 0.35).min(6.0) as usize };
+        self.debris(point, rvel + out * 30.0, chips, 50.0 + damage * 6.0, 1.2 + damage.min(20.0) * 0.12);
+        if kind != Kind::Beam || rand::random::<f32>() < 0.1 {
+            let warm = if kind == Kind::Plasma { [1.0, 0.6, 0.25] } else { [1.0, 0.82, 0.55] };
+            self.flash(point + out * 4.0, 40.0 + damage * 6.0, warm, 0.12);
+        }
         let (count, color, size) = if kind == Kind::Plasma { (14, [1.0, 0.67, 0.24], 4.0) } else { (3, [1.0, 0.86, 0.63], 2.0) };
         self.spark(point, rvel + out * 40.0, count, 60.0, 220.0, 0.35, size, color, 3.0);
         match kind {
@@ -1395,6 +1475,8 @@ impl Sim {
         }
         if destroyed {
             self.dust(rpos, rvel, 18, 12.0, tint);
+            self.debris(rpos, rvel, 14, 70.0, 2.5);
+            self.flash(rpos, 160.0, [1.0, 0.8, 0.55], 0.3);
             let m = self.rocks[i].pick_ore();
             self.spawn_ore(point, rvel, m);
             sounds.play_limited("explosion", 0.35, 1.2, 0.06, now);
@@ -1422,6 +1504,8 @@ impl Sim {
             });
         }
         self.dust(rock.pos, Vec3::ZERO, 22, 14.0, [0.59, 0.55, 0.51]);
+        self.debris(rock.pos, rock.vel, 18, 60.0, rock.radius * 0.08 + 1.5);
+        self.flash(rock.pos, rock.radius * 3.0 + 120.0, [1.0, 0.8, 0.55], 0.35);
     }
 
     fn spawn_ore(&mut self, pos: Vec3, vel: Vec3, material: String) {
@@ -1507,7 +1591,7 @@ impl Sim {
                 continue;
             }
             if b.kind == Kind::Plasma && rand::random::<f32>() < 0.6 {
-                self.particles.push(Particle { pos: b.pos, vel: b.vel * 0.1, life: 0.25, size: 7.0, grow: 0.0, color: [1.0, 0.65, 0.25], glow: 4.0, drag: 0.0 });
+                self.particles.push(Particle { pos: b.pos, vel: b.vel * 0.1, life: 0.25, size: 7.0, grow: 0.0, color: [1.0, 0.65, 0.25], glow: 4.0, drag: 0.0 , debris: 0.0});
             }
             // Hostile ships.
             let pad = if b.kind == Kind::Plasma { (b.splash * 0.4).max(8.0) } else { 3.0 };
@@ -1521,6 +1605,9 @@ impl Sim {
             if let Some(i) = hit_ship {
                 b.dead = true;
                 let shield = self.ships[i].shield_up();
+                if shield {
+                    self.ships[i].register_shield_hit(b.pos);
+                }
                 self.damage_ship(i, b.damage * b.kind.ship_factor(), Some(b.kind), false, sounds);
                 let dir = b.vel.normalize_or_zero();
                 let mass = self.ships[i].stats.mass;
@@ -1651,9 +1738,9 @@ impl Sim {
                 let (p, v, d) = (m.pos, m.vel, m.dir);
                 self.missiles[mi].trail = 0.02;
                 let color = if kind == Kind::Drone { [1.0, 0.86, 0.47] } else { [1.0, 0.59, 0.27] };
-                self.particles.push(Particle { pos: p - d * 4.0, vel: v * 0.15, life: 0.35, size: if kind == Kind::Drone { 4.0 } else { 5.0 }, grow: 0.0, color, glow: 3.0, drag: 0.0 });
+                self.particles.push(Particle { pos: p - d * 4.0, vel: v * 0.15, life: 0.35, size: if kind == Kind::Drone { 4.0 } else { 5.0 }, grow: 0.0, color, glow: 3.0, drag: 0.0, debris: 0.0 });
                 if kind == Kind::Missile && rand::random::<f32>() < 0.5 {
-                    self.particles.push(Particle { pos: p - d * 6.0, vel: Vec3::ZERO, life: 1.2, size: 6.0, grow: 8.0, color: [0.75, 0.72, 0.7], glow: 0.0, drag: 0.0 });
+                    self.particles.push(Particle { pos: p - d * 6.0, vel: Vec3::ZERO, life: 1.2, size: 6.0, grow: 8.0, color: [0.75, 0.72, 0.7], glow: 0.0, drag: 0.0 , debris: 0.0});
                 }
             }
             // Contact or proximity fuse.
@@ -1705,6 +1792,9 @@ impl Sim {
                 continue;
             }
             let falloff = 1.0 - d / reach;
+            if self.ships[i].shield_up() {
+                self.ships[i].register_shield_hit(m.pos);
+            }
             self.damage_ship(i, m.damage * m.kind.ship_factor() * (0.4 + 0.6 * falloff), Some(m.kind), false, sounds);
             let dir = (self.ships[i].pos - m.pos).normalize_or(Vec3::Y);
             let mass = self.ships[i].mass();
@@ -1770,6 +1860,9 @@ impl Sim {
             if -rel > 20.0 {
                 damage += 3.0 + (-rel) * r.mass() / 60000.0;
                 sparks.push((r.pos - n * r.radius * 0.8, shield));
+                if shield {
+                    s.register_shield_hit(r.pos - n * r.radius * 0.8);
+                }
             }
         }
         if damage > 0.0 {
@@ -2222,6 +2315,12 @@ impl Sim {
     }
 
     fn update_transition(&mut self, dt: f32, sounds: &mut Sounds) {
+        if let Some(w) = self.exit_window.as_mut() {
+            w.3 += dt;
+            if w.3 > 2.2 {
+                self.exit_window = None;
+            }
+        }
         let Some(tr) = self.transition.clone() else { return };
         match tr {
             Transition::Gate { t, target } => {
@@ -2237,11 +2336,6 @@ impl Sim {
             Transition::Hyper { t, phase, target, duration, distance, window } => {
                 let t = t + dt;
                 if phase == 0 {
-                    let glow = t.min(1.0);
-                    for _ in 0..3 {
-                        let off = Vec3::new(rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5) * 120.0 * glow;
-                        self.particles.push(Particle { pos: window + off, vel: Vec3::ZERO, life: 0.4, size: 30.0 + 60.0 * glow, grow: 0.0, color: [0.67, 0.88, 0.92], glow: 2.0, drag: 0.0 });
-                    }
                     if t > 1.0 {
                         let p = self.player_mut();
                         p.vel += (window - p.pos).normalize_or(Vec3::X) * 900.0 * dt;

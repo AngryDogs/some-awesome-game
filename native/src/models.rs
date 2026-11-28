@@ -80,22 +80,67 @@ pub fn load_models(mut commands: Commands, assets: Res<AssetServer>) {
 
 /// Where a hull's model goes inside the ship: centred on the hull's outline and scaled so
 /// its top-down area matches the outline's (the colliders and shield are built from it).
+/// Size (1 unit long) of the hull's imported or code-built model, if it has one.
+pub fn model_size(hull: &str) -> Option<[f32; 3]> {
+    manifest().get(hull).map(|m| m.size).or_else(|| crate::shipgen::size(hull))
+}
+
 pub fn ship_transform(hull: &HullDef) -> Option<Transform> {
-    let info = manifest().get(&hull.id)?;
+    let size = model_size(&hull.id)?;
     let (lo, hi) = crate::meshes::art_bounds(hull);
     let (length, width) = (hi.x - lo.x, hi.y - lo.y);
-    let scale = (length * width / info.size[2]).sqrt();
+    let scale = (length * width / size[2]).sqrt();
     let center = (lo + hi) / 2.0;
     Some(Transform::from_xyz(center.x, 0.0, center.y).with_scale(Vec3::splat(scale)))
 }
 
-/// Paint for models that come without textures, from the hull's colour.
-#[derive(Component)]
-pub struct Tint(pub [f32; 3]);
+/// Grows a hull's shield so it encloses the hull's imported model (with some room), and
+/// gives it the model's height.
+pub fn fit_shield(hull: &mut HullDef) {
+    let (Some(size), Some(t)) = (model_size(&hull.id), ship_transform(hull)) else { return };
+    let half = Vec3::from(size) * t.scale.x * 0.5;
+    let sh = &mut hull.shield;
+    // An ellipsoid through the box corners' extent: sqrt(3) times the half size, trimmed
+    // because ship models are rarely boxes.
+    let k = 1.32;
+    sh.x = t.translation.x;
+    sh.y = t.translation.z;
+    sh.rx = sh.rx.max(half.x * k);
+    sh.ry = sh.ry.max(half.z * k);
+    sh.height = (half.y * k * 1.15).max(sh.rx.min(sh.ry) * 0.35);
+}
 
-pub fn hull_tint(hull: &HullDef) -> Tint {
+/// Procedural plating for models that come without textures (see shaders/hull.wgsl).
+/// Tau'ri ships: naval grey plates, darker armour bands, rivets, lit windows on big ships.
+/// Ancient ships: smooth bronze-grey panels.
+#[derive(Component, Clone)]
+pub struct Plating(pub crate::fx::HullParams);
+
+pub fn hull_plating(hull: &HullDef) -> Plating {
     let c = rgb(&hull.color);
-    Tint([0.5 + c[0] * 0.3, 0.52 + c[1] * 0.3, 0.55 + c[2] * 0.3])
+    // Ancient and Asgard ships share the smooth, large-panel finish.
+    let ancient = hull.faction == "Ancient" || hull.faction == "Asgard";
+    // Plates of a few metres whatever the ship's size, bigger on capital ships.
+    let plate = (hull.radius * 0.07).clamp(1.4, 9.0);
+    let (base, accent, metallic, roughness) = if hull.id == "asgard" {
+        // Asgard: smooth light grey, a slightly darker arrowhead.
+        ([0.6, 0.62, 0.66], [0.47, 0.49, 0.53], 0.7, 0.35)
+    } else if hull.id == "aurora" {
+        // Aurora-class: light brown hull, dark brown bow and stern.
+        ([0.6, 0.5, 0.38], [0.33, 0.24, 0.17], 0.6, 0.45)
+    } else if ancient {
+        ([0.5, 0.47, 0.42], [0.36, 0.34, 0.31], 0.75, 0.38)
+    } else {
+        ([0.42 + c[0] * 0.05, 0.44 + c[1] * 0.05, 0.47 + c[2] * 0.05], [0.25, 0.27, 0.3], 0.55, 0.55)
+    };
+    let windows = if hull.radius > 60.0 { 0.28 } else { 0.0 };
+    let seed = hull.id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 97;
+    Plating(crate::fx::HullParams {
+        base: Vec4::new(base[0], base[1], base[2], roughness),
+        accent: Vec4::new(accent[0], accent[1], accent[2], metallic),
+        lights: if ancient { Vec4::new(0.55, 0.8, 1.0, windows) } else { Vec4::new(1.0, 0.82, 0.55, windows) },
+        shape: Vec4::new(plate, if ancient { 1.0 } else { 0.0 }, 0.6, seed as f32),
+    })
 }
 
 /// Marks the gate model so its ring spins and its chevron lights follow the dialing.
@@ -124,22 +169,21 @@ pub fn fix_new_parts(
     new_meshes: Query<(Entity, &MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>), Added<MeshMaterial3d<StandardMaterial>>>,
     new_names: Query<(Entity, &Name, &Transform), Added<Name>>,
     parents: Query<&ChildOf>,
-    tints: Query<&Tint>,
+    platings: Query<&Plating>,
     gates: Query<&GateModel>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut painted: Local<HashMap<[u32; 3], Handle<StandardMaterial>>>,
+    mats: Res<Assets<StandardMaterial>>,
+    mut hull_mats: ResMut<Assets<crate::fx::HullMaterial>>,
+    mut painted: Local<HashMap<u64, Handle<crate::fx::HullMaterial>>>,
 ) {
     for (e, mat, mat_name) in &new_meshes {
-        if let Some((_, tint)) = ancestor(e, &parents, &tints) {
+        if let Some((root, plating)) = ancestor(e, &parents, &platings) {
             let untextured = mats.get(&mat.0).is_some_and(|m| m.base_color_texture.is_none());
             if untextured {
-                let key = tint.0.map(|v| (v * 1000.0) as u32);
-                let c = tint.0;
                 let handle = painted
-                    .entry(key)
-                    .or_insert_with(|| mats.add(StandardMaterial { base_color: Color::srgb(c[0], c[1], c[2]), metallic: 0.55, perceptual_roughness: 0.42, ..default() }))
+                    .entry(root.to_bits())
+                    .or_insert_with(|| hull_mats.add(crate::fx::hull_material(plating.0)))
                     .clone();
-                commands.entity(e).insert(MeshMaterial3d(handle));
+                commands.entity(e).remove::<MeshMaterial3d<StandardMaterial>>().insert(MeshMaterial3d(handle));
             }
         }
         if mat_name.is_some_and(|n| n.0.starts_with("ChevronLight")) && ancestor(e, &parents, &gates).is_some() {
@@ -187,4 +231,12 @@ pub fn assign_chevrons(
             ChevronLamp(index, lamp),
         ));
     }
+}
+
+/// The same plating in the hull's darker accent paint (Aurora bow and stern).
+pub fn accent_plating(hull: &HullDef) -> Plating {
+    let mut p = hull_plating(hull).0;
+    p.base = Vec4::new(p.accent.x, p.accent.y, p.accent.z, p.base.w);
+    p.shape.w += 5.0;
+    Plating(p)
 }

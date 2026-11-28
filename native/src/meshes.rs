@@ -255,9 +255,11 @@ pub fn hull_edges(hull: &HullDef) -> Mesh {
 
 pub const ROCK_VARIANTS: usize = 16;
 
-/// Faceted rock shape: an icosphere pushed in and out by noise and craters, squashed a bit.
+/// Asteroid shape: a finely subdivided sphere pushed in and out by several octaves of
+/// noise, with a few chunky ridges, deep impact craters with raised rims, and an overall
+/// lumpy, elongated form. Smooth normals; the rock shader adds the fine detail.
 pub fn rock_mesh(index: usize) -> Mesh {
-    let sphere = Sphere::new(1.0).mesh().ico(2).expect("icosphere");
+    let sphere = Sphere::new(1.0).mesh().ico(4).expect("icosphere");
     let positions: Vec<[f32; 3]> = match sphere.attribute(Mesh::ATTRIBUTE_POSITION) {
         Some(bevy::render::mesh::VertexAttributeValues::Float32x3(v)) => v.clone(),
         _ => Vec::new(),
@@ -267,36 +269,67 @@ pub fn rock_mesh(index: usize) -> Mesh {
         Some(Indices::U16(i)) => i.iter().map(|&v| v as u32).collect(),
         None => (0..positions.len() as u32).collect(),
     };
-    let seed = 9000 + index as i64 * 131;
-    let squash = Vec3::new(0.75 + hash(index as i64, 1, 3) * 0.3, 0.7 + hash(index as i64, 2, 3) * 0.3, 0.75 + hash(index as i64, 3, 3) * 0.3);
-    let craters: Vec<(Vec3, f32, f32)> = (0..(5 + (hash(index as i64, 9, 1) * 5.0) as i64))
+    let k = index as i64;
+    let seed = 9000 + k * 131;
+    let squash = Vec3::new(0.7 + hash(k, 1, 3) * 0.45, 0.6 + hash(k, 2, 3) * 0.3, 0.7 + hash(k, 3, 3) * 0.35);
+    let craters: Vec<(Vec3, f32, f32)> = (0..(4 + (hash(k, 9, 1) * 6.0) as i64))
         .map(|i| {
-            let d = Vec3::new(hash(i, index as i64, 11) - 0.5, hash(i, index as i64, 12) - 0.5, hash(i, index as i64, 13) - 0.5).normalize_or_zero();
-            (d, 0.25 + hash(i, index as i64, 14) * 0.35, 0.06 + hash(i, index as i64, 15) * 0.12)
+            let d = Vec3::new(hash(i, k, 11) - 0.5, hash(i, k, 12) - 0.5, hash(i, k, 13) - 0.5).normalize_or_zero();
+            (d, 0.18 + hash(i, k, 14) * 0.38, 0.08 + hash(i, k, 15) * 0.16)
         })
         .collect();
-    let displaced: Vec<(Vec3, f32)> = positions
+    let pos: Vec<[f32; 3]> = positions
         .iter()
         .map(|p| {
             let d = Vec3::from(*p).normalize();
-            let mut r = 0.82 + noise3(d.x * 1.4 + 5.0, d.y * 1.4 + 5.0, d.z * 1.4 + 5.0, seed, 4) * 0.45;
+            // Large lumps, medium bumps, then sharp ridged detail.
+            let lumps = noise3(d.x * 1.2 + 5.0, d.y * 1.2 + 5.0, d.z * 1.2 + 5.0, seed, 3);
+            let bumps = noise3(d.x * 3.5 + 1.0, d.y * 3.5 + 1.0, d.z * 3.5 + 1.0, seed + 1, 3);
+            let ridge = 1.0 - (noise3(d.x * 2.4 + 9.0, d.y * 2.4 + 9.0, d.z * 2.4 + 9.0, seed + 2, 3) * 2.0 - 1.0).abs();
+            let mut r = 0.72 + lumps * 0.42 + (bumps - 0.5) * 0.12 + ridge * ridge * 0.08;
             for (c, cr, depth) in &craters {
-                let dist = d.distance(*c);
-                if dist < *cr {
-                    r -= depth * (1.0 - (dist / cr) * (dist / cr));
+                let t = d.distance(*c) / cr;
+                if t < 1.0 {
+                    r -= depth * (1.0 - t * t);
+                } else if t < 1.35 {
+                    // Raised rim around the bowl.
+                    let u = (t - 1.0) / 0.35;
+                    r += depth * 0.35 * (1.0 - u) * (1.0 - u);
                 }
             }
-            (d * r * squash, r)
+            (d * r * squash).to_array()
         })
+        .collect();
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_indices(Indices::U32(indices));
+    mesh.compute_smooth_normals();
+    mesh
+}
+
+/// A small, sharp-edged rock fragment for debris (radius about 1, flat-shaded).
+pub fn chunk_mesh(index: usize) -> Mesh {
+    let sphere = Sphere::new(1.0).mesh().ico(1).expect("icosphere");
+    let positions: Vec<[f32; 3]> = match sphere.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(bevy::render::mesh::VertexAttributeValues::Float32x3(v)) => v.clone(),
+        _ => Vec::new(),
+    };
+    let indices: Vec<u32> = match sphere.indices() {
+        Some(Indices::U32(i)) => i.clone(),
+        Some(Indices::U16(i)) => i.iter().map(|&v| v as u32).collect(),
+        None => (0..positions.len() as u32).collect(),
+    };
+    let k = index as i64 + 40;
+    let squash = Vec3::new(0.6 + hash(k, 1, 5) * 0.6, 0.45 + hash(k, 2, 5) * 0.4, 0.6 + hash(k, 3, 5) * 0.5);
+    let moved: Vec<Vec3> = positions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Vec3::from(*p) * (0.65 + hash(i as i64, k, 7) * 0.55) * squash)
         .collect();
     let mut b = MeshBuilder::default();
     for t in indices.chunks(3) {
-        let (a, ra) = displaced[t[0] as usize];
-        let (bb, rb) = displaced[t[1] as usize];
-        let (c, rc) = displaced[t[2] as usize];
-        let shade = (0.55 + ((ra + rb + rc) / 3.0 - 0.8) * 1.4).clamp(0.45, 1.15);
-        let center = (a + bb + c) / 3.0;
-        b.tri(a, bb, c, Some(center), [shade, shade * 0.96, shade * 0.9, 1.0]);
+        let (a, bb, c) = (moved[t[0] as usize], moved[t[1] as usize], moved[t[2] as usize]);
+        b.tri(a, bb, c, Some((a + bb + c) / 3.0), [1.0, 1.0, 1.0, 1.0]);
     }
     b.build()
 }
@@ -501,25 +534,3 @@ pub fn dhd() -> Mesh {
     b.build()
 }
 
-/// Rippling event-horizon texture (radial waves), animated by rotating and pulsing.
-pub fn horizon_texture() -> Image {
-    let size = 256u32;
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let u = x as f32 / size as f32 * 2.0 - 1.0;
-            let v = y as f32 / size as f32 * 2.0 - 1.0;
-            let r = (u * u + v * v).sqrt();
-            let angle = v.atan2(u);
-            let ripple = (r * 30.0).sin() * 0.5 + 0.5;
-            let swirl = (angle * 5.0 + r * 9.0).sin() * 0.5 + 0.5;
-            let k = ((1.0 - r).max(0.0).powf(1.4) * 0.75 + ripple * 0.22 + swirl * 0.1).clamp(0.0, 1.0);
-            let c = [0.08 + (0.78 - 0.08) * k, 0.22 + (0.9 - 0.22) * k, 0.68 + (1.0 - 0.68) * k];
-            let a = if r > 1.0 { 0.0 } else { ((1.0 - r) / 0.08).clamp(0.0, 1.0) };
-            let o = ((y * size + x) * 4) as usize;
-            px[o..o + 4].copy_from_slice(&[(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (a * 255.0) as u8]);
-        }
-    }
-    Image::new(Extent3d { width: size, height: size, depth_or_array_layers: 1 }, TextureDimension::D2, px,
-        TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default())
-}

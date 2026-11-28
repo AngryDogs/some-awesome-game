@@ -149,14 +149,16 @@ fn full_screen(dim: f32) -> (Node, BackgroundColor) {
 }
 
 pub const CONTROLS: &str = "\
-Mouse            steer (the ring around the centre aims only)
+Keyboard flies the ship, the mouse aims the weapons.
+W / S            thrust / reverse          A / D        turn left / right
+Up / Down        nose up / down            Q / E        roll left / right
+Left / Right     strafe                    R / F  (Space / Ctrl)   up / down
+Mouse            aim guns, turrets and missiles at the cursor
 Left mouse       fire guns        Right mouse / Shift   missiles & drones
-W / S            thrust / reverse   A / D   strafe   R / F (Space / Ctrl)  up / down
-Q / E            roll              X  stabilizer on/off   H  shields up/down
-T                target mode (needs guidance)   C  turret auto-targeting
-1 - 6            switch weapon groups on/off    V  far camera   Wheel  zoom
-G                use the DHD (near the Stargate)  M  hyperdrive star map
-B                dock at Atlantis    Esc  pause    F11  fullscreen
+X  stabilizer on/off    H  shields up/down    T  target mode (needs guidance)
+C  turret auto-targeting    1 - 6  weapon groups on/off    V  far camera   Wheel  zoom
+G  use the DHD (near the Stargate)    M  hyperdrive star map    B  dock at Atlantis
+Esc  pause    F1  controls    F11  fullscreen
 
 Lower shields to scoop ore with the tractor. Shields resist energy weapons poorly but
 stop kinetic rounds well; hull armour is the reverse. Only drones can stop drones;
