@@ -6,7 +6,7 @@
 
 use crate::data::{rgb, HullDef};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
+use bevy::render::mesh::{Indices, MeshBuilder as _, PrimitiveTopology};
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -305,6 +305,110 @@ pub fn rock_mesh(index: usize) -> Mesh {
         .with_inserted_indices(Indices::U32(indices));
     mesh.compute_smooth_normals();
     mesh
+}
+
+// ------------------------------------------------------------ modules
+
+/// Mount shapes for the fitted modules, after the module icons of the shipyard: a fixed
+/// base and, for turrets, a barrel assembly that turns to aim (pointing along +X, pivoting
+/// at the origin). Sized in module units (the hull's module scale multiplies them).
+pub struct ModuleMeshes {
+    pub base: Mesh,
+    pub barrel: Option<Mesh>,
+}
+
+fn parts(list: Vec<(Mesh, Transform)>) -> Mesh {
+    let mut out: Option<Mesh> = None;
+    for (mesh, t) in list {
+        let m = mesh.transformed_by(t);
+        match out.as_mut() {
+            None => out = Some(m),
+            Some(o) => {
+                let _ = o.merge(&m);
+            }
+        }
+    }
+    out.unwrap_or_else(|| Cuboid::new(1.0, 1.0, 1.0).mesh().build())
+}
+
+fn cyl(r: f32, h: f32) -> Mesh {
+    Cylinder::new(r, h).mesh().resolution(16).build()
+}
+
+fn boxm(x: f32, y: f32, z: f32) -> Mesh {
+    Cuboid::new(x, y, z).mesh().build()
+}
+
+/// A barrel along +X starting at the pivot.
+fn barrel(r: f32, len: f32, z: f32, y: f32) -> (Mesh, Transform) {
+    (cyl(r, len), Transform::from_xyz(len / 2.0, y, z).with_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)))
+}
+
+pub fn module_meshes(kind: &str, level: u32) -> ModuleMeshes {
+    let at = |x: f32, y: f32, z: f32| Transform::from_xyz(x, y, z);
+    match kind {
+        "minigun" => {
+            // Rotary cannon: one barrel per Mk level on a round turret.
+            let offsets: &[f32] = match level { 1 => &[0.0], 2 => &[-1.1, 1.1], _ => &[-1.8, 0.0, 1.8] };
+            let mut b = vec![(boxm(4.0, 2.2, 3.4 + offsets.len() as f32 * 0.8), at(0.8, 0.9, 0.0))];
+            for &o in offsets {
+                b.push(barrel(0.45, 9.0, o, 0.9));
+            }
+            ModuleMeshes { base: parts(vec![(cyl(3.6, 1.2), at(0.0, 0.0, 0.0)), (cyl(2.4, 0.8), at(0.0, 0.8, 0.0))]), barrel: Some(parts(b)) }
+        }
+        "staff" => {
+            // Goa'uld staff cannon: long ribbed barrel on a hexagonal mount.
+            let mut b = vec![barrel(1.0, 10.0, 0.0, 1.4), (boxm(4.0, 2.6, 3.0), at(0.5, 1.4, 0.0))];
+            for i in 0..(level + 1) {
+                b.push((cyl(1.35, 0.5).rotated_by(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)), at(4.0 + i as f32 * 2.0, 1.4, 0.0)));
+            }
+            ModuleMeshes { base: parts(vec![(Extrusion::new(RegularPolygon::new(4.0, 6), 1.4).mesh().build().rotated_by(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)), at(0.0, 0.0, 0.0))]), barrel: Some(parts(b)) }
+        }
+        "beam" => {
+            // Asgard emitter: a crystal dish with a focusing prong.
+            let mut b = vec![(Sphere::new(2.4).mesh().uv(16, 8), at(0.0, 1.6, 0.0)), barrel(0.35, 8.0, 0.0, 1.6)];
+            for s in [-1.0, 1.0] {
+                b.push((boxm(4.0, 0.4, 0.4).rotated_by(Quat::from_rotation_y(0.5 * s)), at(6.0, 1.6, 1.2 * s)));
+            }
+            let mut base = vec![(cyl(4.0, 1.0), at(0.0, 0.0, 0.0))];
+            for i in 1..level {
+                base.push((Torus::new(3.6 + i as f32 * 1.2, 4.0 + i as f32 * 1.2).mesh().build(), at(0.0, 0.5, 0.0)));
+            }
+            ModuleMeshes { base: parts(base), barrel: Some(parts(b)) }
+        }
+        "missile" => {
+            // Launcher box with one tube per Mk level plus one, opening forward.
+            let tubes = level + 1;
+            let mut base = vec![(boxm(8.0, 3.0, 8.0), at(0.0, 1.5, 0.0))];
+            for i in 0..tubes {
+                let z = -2.5 + 5.0 / (tubes - 1) as f32 * i as f32;
+                base.push(barrel(0.9, 5.5, z, 1.8));
+            }
+            ModuleMeshes { base: parts(base), barrel: None }
+        }
+        "drones" => {
+            // Hexagonal drone bay with raised drone cells.
+            let mut base = vec![(Extrusion::new(RegularPolygon::new(4.5, 6), 2.4).mesh().build().rotated_by(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)), at(0.0, 1.2, 0.0))];
+            let cells = level + 2;
+            for i in 0..cells {
+                let a = i as f32 / cells as f32 * std::f32::consts::TAU;
+                base.push((Sphere::new(0.8).mesh().uv(10, 6), at(a.cos() * 2.3, 2.5, a.sin() * 2.3)));
+            }
+            ModuleMeshes { base: parts(base), barrel: None }
+        }
+        "engine" => ModuleMeshes {
+            base: parts(vec![(boxm(7.0, 3.0, 6.0), at(0.0, 1.5, 0.0)), (cyl(1.6, 2.0).rotated_by(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)), at(-4.0, 1.5, 0.0))]),
+            barrel: None,
+        },
+        "shield" => ModuleMeshes { base: parts(vec![(cyl(4.0, 1.0), at(0.0, 0.5, 0.0)), (Sphere::new(2.8).mesh().uv(16, 8), at(0.0, 1.0, 0.0))]), barrel: None },
+        "guidance" | "scanner" => ModuleMeshes {
+            base: parts(vec![(cyl(2.5, 1.0), at(0.0, 0.5, 0.0)), (cyl(0.4, 4.0), at(0.0, 2.5, 0.0)), (Torus::new(1.6, 2.6).mesh().build().rotated_by(Quat::from_rotation_z(1.2)), at(0.0, 4.5, 0.0))]),
+            barrel: None,
+        },
+        "hyperdrive" => ModuleMeshes { base: parts(vec![(cyl(4.0, 2.0), at(0.0, 1.0, 0.0)), (Torus::new(3.0, 4.6).mesh().build(), at(0.0, 2.2, 0.0))]), barrel: None },
+        "magnet" => ModuleMeshes { base: parts(vec![(Torus::new(2.2, 3.8).mesh().build(), at(0.0, 1.0, 0.0)), (cyl(1.2, 2.0), at(0.0, 1.0, 0.0))]), barrel: None },
+        _ => ModuleMeshes { base: parts(vec![(boxm(7.0, 2.2 + level as f32 * 0.4, 6.0), at(0.0, 1.2, 0.0))]), barrel: None },
+    }
 }
 
 /// A small, sharp-edged rock fragment for debris (radius about 1, flat-shaded).

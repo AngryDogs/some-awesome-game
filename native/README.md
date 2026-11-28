@@ -145,7 +145,10 @@ How combat works:
 | `src/sim.rs` | The simulation: flight, weapons, damage, asteroids, mining, enemy AI, the Stargate and travel |
 | `src/visuals.rs` | Mirrors the simulation into GPU entities, plus the particles, the gate, Atlantis, planets, the starfield, the travel tunnel and the camera |
 | `src/hud.rs` | Flight HUD and radar |
-| `src/ui.rs` | Menus and the shipyard |
+| `src/ui.rs` | Menus, pause, DHD and star map |
+| `src/shipyard.rs` | The shipyard: 3D display ship with clickable mounts, upgrade/sell popover, hull and module lists, market |
+| `src/shipgen.rs` | The Aurora and Asgard ships, built in code |
+| `src/fx.rs`, `src/shaders/` | The game's shaders: hull plating, rock, shields, event horizon and kawoosh, hyperspace |
 | `src/models.rs` | The imported Sketchfab models: embedded in the executable, scaled to each hull, and the gate's spinning ring and chevron lights |
 | `src/meshes.rs` | Procedural models: hulls, asteroids, Atlantis, the gate and the DHD, and planet textures |
 | `src/data.rs` | Hulls, modules, materials and systems. These are exported from the web game by `tools/export-game-data.mjs`. |

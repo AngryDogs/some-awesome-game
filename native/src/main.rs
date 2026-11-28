@@ -9,6 +9,7 @@ mod meshes;
 mod models;
 mod profile;
 mod shipgen;
+mod shipyard;
 mod sim;
 mod sound;
 mod testdrive;
@@ -84,14 +85,15 @@ fn main() {
         .init_resource::<hud::Mouse>()
         .init_resource::<ui::Pending>()
         .init_resource::<ui::Yard>()
+        .init_resource::<shipyard::Turntable>()
         .add_systems(PreStartup, (sound::setup_sounds, visuals::setup_art, models::load_models))
         .add_systems(Startup, (visuals::setup_scene, configure_gizmos))
         .add_systems(OnEnter(Screen::Menu), (ui::spawn_menu, show_cursor))
         .add_systems(OnExit(Screen::Menu), ui::despawn::<ui::MenuRoot>)
         .add_systems(OnEnter(Screen::Flight), (start_flight, hud::spawn_hud))
         .add_systems(OnExit(Screen::Flight), (visuals::clear_world, hud::despawn_hud, ui::despawn::<ui::OverlayRoot>, stop_loops, show_cursor))
-        .add_systems(OnEnter(Screen::Docked), (ui::mark_yard_dirty, show_cursor))
-        .add_systems(OnExit(Screen::Docked), ui::despawn::<ui::YardRoot>)
+        .add_systems(OnEnter(Screen::Docked), (shipyard::enter, show_cursor))
+        .add_systems(OnExit(Screen::Docked), shipyard::exit)
         .add_systems(
             Update,
             (
@@ -112,8 +114,9 @@ fn main() {
                 )
                     .after(step_sim)
                     .run_if(in_state(Screen::Flight)),
-                (visuals::update_camera, visuals::update_tunnel).chain().after(visuals::sync_ships),
-                ui::rebuild_yard.run_if(in_state(Screen::Docked)),
+                (visuals::update_camera, visuals::update_tunnel).chain().after(visuals::sync_ships).run_if(in_state(Screen::Flight)),
+                (shipyard::rebuild, shipyard::turntable, shipyard::place_markers, shipyard::scroll_panels).chain().run_if(in_state(Screen::Docked)),
+                visuals::aim_turrets,
                 ui::rebuild_overlay.run_if(in_state(Screen::Flight)),
                 (ui::button_visuals, ui::collect_actions, ui::handle_actions).chain(),
                 menu_keys,
@@ -344,7 +347,13 @@ fn overlay_watch(sim: Res<Sim>, mut overlay: ResMut<Overlay>) {
     }
 }
 
-fn menu_keys(keys: Res<ButtonInput<KeyCode>>, state: Res<State<Screen>>, mut pending: ResMut<ui::Pending>, mut window: Query<&mut Window, With<PrimaryWindow>>) {
+fn menu_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    state: Res<State<Screen>>,
+    mut pending: ResMut<ui::Pending>,
+    mut yard: ResMut<ui::Yard>,
+    mut window: Query<&mut Window, With<PrimaryWindow>>,
+) {
     if keys.just_pressed(KeyCode::F11) {
         if let Ok(mut w) = window.single_mut() {
             w.mode = if w.mode == WindowMode::Windowed { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
@@ -352,6 +361,12 @@ fn menu_keys(keys: Res<ButtonInput<KeyCode>>, state: Res<State<Screen>>, mut pen
     }
     match state.get() {
         Screen::Menu if keys.just_pressed(KeyCode::Enter) => pending.0.push(ui::Action::Launch),
+        // Esc first cancels fitting a module or closes the selected mount, then launches.
+        Screen::Docked if keys.just_pressed(KeyCode::Escape) && (yard.armed.is_some() || yard.slot.is_some()) => {
+            yard.armed = None;
+            yard.slot = None;
+            yard.dirty = true;
+        }
         Screen::Docked if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::KeyB) => pending.0.push(ui::Action::Undock),
         _ => {}
     }

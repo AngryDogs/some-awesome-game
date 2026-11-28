@@ -68,7 +68,7 @@ pub fn drive(
     };
     let center = window.iter().next().map(|w| Vec2::new(w.width() / 2.0, w.height() / 2.0)).unwrap_or(Vec2::new(800.0, 450.0));
     // (time to wait before this step, action)
-    let wait = [3.0, 1.0, 5.0, 4.0, 5.0, 2.0, 2.0, 1.0, 1.5, 3.0, 3.0, 3.0, 2.0, 5.0, 4.0, 1.0, 4.0, 1.0, 4.0, 1.0, 3.0, 4.0, 2.0];
+    let wait = [3.0, 1.0, 5.0, 4.0, 5.0, 2.0, 2.0, 1.0, 1.5, 3.0, 3.0, 3.0, 1.0, 2.0, 1.0, 3.0, 5.0, 4.0, 1.0, 4.0, 1.0, 4.0, 1.0, 3.0, 4.0, 2.0];
     // Mid-dial close-up: the glyph ring turning and the first chevrons lit.
     if script.step == 6 && !script.dial_shot && sim.gate.locked >= 4 {
         script.dial_shot = true;
@@ -131,6 +131,19 @@ pub fn drive(
         10 => next.set(Screen::Docked),
         11 => shot(&mut commands, "07-shipyard"),
         12 => {
+            // Shipyard: select the fitted minigun to open its popover.
+            profile.credits += 5000.0;
+            pending.0.push(Action::SelectSlot("c".into()));
+        }
+        13 => shot(&mut commands, "07b-shipyard-popover"),
+        14 => {
+            // Upgrade it, then pick missiles and fit them to an empty mount.
+            pending.0.push(Action::Upgrade("c".into()));
+            pending.0.push(Action::Arm("missile".into()));
+            pending.0.push(Action::SelectSlot("wl".into()));
+        }
+        15 => {
+            shot(&mut commands, "07c-shipyard-fitted");
             // A fully fitted capital ship against a Ha'tak: shields, drones, missiles, beams.
             let mut fits = std::collections::HashMap::new();
             let kinds = ["beam", "drones", "missile", "shield", "minigun", "guidance", "shield", "staff", "missile", "engine"];
@@ -142,15 +155,15 @@ pub fn drive(
             profile.hull = "asgard".into();
             pending.0.push(Action::Undock);
         }
-        13 => {
+        16 => {
             sim.spawn_enemy(Some("hatak"), Some(3), true, &mut sounds);
             sim.spawn_enemy(Some("glider"), Some(2), true, &mut sounds);
             input.cursor = Some(center);
             input.fire = true;
             input.missiles = true;
         }
-        14 => shot(&mut commands, "08-capital-combat"),
-        15 => {
+        17 => shot(&mut commands, "08-capital-combat"),
+        18 => {
             // Model parade, fighters: in a row ahead, seen from the side and a little ahead.
             input.fire = false;
             input.missiles = false;
@@ -168,8 +181,8 @@ pub fn drive(
                 park(&mut sim, hull, base + Vec3::new(300.0, 0.0, -195.0 + i as f32 * 130.0), Vec3::new(-0.35, 0.0, 1.0));
             }
         }
-        16 => shot(&mut commands, "11-fighters"),
-        17 => {
+        19 => shot(&mut commands, "11-fighters"),
+        20 => {
             // Capital ships, further out.
             sim.ships.truncate(1);
             rig.zoom = 0.55;
@@ -178,14 +191,14 @@ pub fn drive(
                 park(&mut sim, hull, base + Vec3::new(1500.0, 0.0, -1100.0 + i as f32 * 550.0), Vec3::new(-0.35, 0.0, 1.0));
             }
         }
-        18 => shot(&mut commands, "12-capitals"),
-        19 => {
+        21 => shot(&mut commands, "12-capitals"),
+        22 => {
             sim.ships.truncate(1);
             sim.player_mut().hidden = false;
             sim.start_hyperjump("earth", &mut sounds);
         }
-        20 => shot(&mut commands, "09-hyper-window"),
-        21 => shot(&mut commands, "10-hyperspace"),
+        23 => shot(&mut commands, "09-hyper-window"),
+        24 => shot(&mut commands, "10-hyperspace"),
         _ => {
             exit.write(AppExit::Success);
         }

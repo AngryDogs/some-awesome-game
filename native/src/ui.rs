@@ -1,7 +1,7 @@
 //! Menus built with Bevy UI: the title screen, the Atlantis shipyard (market, hangar,
 //! module mounts), the DHD dialer, the hyperdrive star map, pause, help and game over.
 
-use crate::data::{data, rgb, ship_stats, upgrade_cost, sell_value, stat};
+use crate::data::data;
 use crate::profile::Profile;
 use crate::sim::*;
 use crate::sound::Sounds;
@@ -27,10 +27,12 @@ pub enum Action {
     ToMenu,
     Undock,
     SellCargo,
+    SellMaterial(String),
+    Tab(YardTab),
+    Arm(String),
     BuyHull(String),
     FlyHull(String),
     SelectSlot(String),
-    Install(String, String),
     Upgrade(String),
     Sell(String),
     Dial(String),
@@ -46,10 +48,20 @@ pub struct Act(pub Action);
 #[derive(Resource, Default)]
 pub struct Pending(pub Vec<Action>);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum YardTab {
+    #[default]
+    Ship,
+    Market,
+}
+
 #[derive(Resource, Default)]
 pub struct Yard {
     pub dirty: bool,
     pub slot: Option<String>,
+    /// A module picked from the list, waiting to be fitted to an empty mount.
+    pub armed: Option<String>,
+    pub tab: YardTab,
     pub message: String,
 }
 
@@ -68,12 +80,6 @@ pub fn despawn<T: Component>(mut commands: Commands, q: Query<Entity, With<T>>) 
     }
 }
 
-pub fn mark_yard_dirty(mut yard: ResMut<Yard>) {
-    yard.dirty = true;
-    yard.slot = None;
-    yard.message.clear();
-}
-
 const PANEL: Color = Color::srgba(0.03, 0.06, 0.11, 0.9);
 const ACCENT: Color = Color::srgb(0.45, 0.75, 1.0);
 const BUTTON: Color = Color::srgb(0.1, 0.2, 0.33);
@@ -81,15 +87,15 @@ const BUTTON_HOVER: Color = Color::srgb(0.16, 0.32, 0.5);
 const BUTTON_PRESS: Color = Color::srgb(0.25, 0.45, 0.68);
 const BUTTON_OFF: Color = Color::srgb(0.12, 0.13, 0.15);
 
-fn label(p: &mut ChildSpawnerCommands, value: impl Into<String>, size: f32, color: Color) {
+pub fn label(p: &mut ChildSpawnerCommands, value: impl Into<String>, size: f32, color: Color) {
     p.spawn((Text::new(value), TextFont { font_size: size, ..default() }, TextColor(color)));
 }
 
-fn title(p: &mut ChildSpawnerCommands, fonts: &Fonts, value: &str, size: f32) {
+pub fn title(p: &mut ChildSpawnerCommands, fonts: &Fonts, value: &str, size: f32) {
     p.spawn((Text::new(value), TextFont { font: fonts.title.clone(), font_size: size, ..default() }, TextColor(ACCENT)));
 }
 
-fn button(p: &mut ChildSpawnerCommands, text: impl Into<String>, action: Action, enabled: bool, width: Val) {
+pub fn button(p: &mut ChildSpawnerCommands, text: impl Into<String>, action: Action, enabled: bool, width: Val) {
     let mut e = p.spawn((
         Button,
         Node {
@@ -179,153 +185,6 @@ pub fn spawn_menu(mut commands: Commands, fonts: Res<Fonts>, profile: Res<Profil
         label(root, format!("Credits {:.0}   Ship: {}", profile.credits, data().hull(&profile.hull).name), 15.0, Color::srgb(0.6, 0.7, 0.8));
         label(root, "Sounds: Stargate Carter Addon Pack (CC BY-NC-SA 4.0).  3D models: Sketchfab artists rossrobotics, ska-ara, Ace_Fighter, TaurWing, anquietas-sys (CC BY / BY-NC / BY-NC-SA).", 12.0, Color::srgb(0.45, 0.5, 0.6));
     });
-}
-
-pub fn rebuild_yard(mut commands: Commands, mut yard: ResMut<Yard>, profile: Res<Profile>, fonts: Res<Fonts>, old: Query<Entity, With<YardRoot>>) {
-    if !yard.dirty {
-        return;
-    }
-    yard.dirty = false;
-    for e in &old {
-        commands.entity(e).despawn();
-    }
-    let hull = data().hull(&profile.hull);
-    let stats = ship_stats(&hull.id, &profile.current_loadout());
-    commands
-        .spawn((
-            Node { width: Val::Percent(100.0), height: Val::Percent(100.0), position_type: PositionType::Absolute, flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(16.0)), ..default() },
-            BackgroundColor(Color::srgba(0.0, 0.02, 0.05, 0.78)),
-            YardRoot,
-        ))
-        .with_children(|root| {
-            root.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, width: Val::Percent(100.0), ..default() }).with_children(|top| {
-                title(top, &fonts, "ATLANTIS SHIPYARD", 34.0);
-                label(top, format!("Credits  {:.0}{}", profile.credits, if profile.debug { "   (free shopping)" } else { "" }), 22.0, Color::srgb(1.0, 0.85, 0.5));
-                button(top, "Undock  (B)", Action::Undock, true, Val::Px(180.0));
-            });
-            if !yard.message.is_empty() {
-                label(root, yard.message.clone(), 16.0, Color::srgb(1.0, 0.6, 0.5));
-            }
-            root.spawn(Node { width: Val::Percent(100.0), flex_grow: 1.0, align_items: AlignItems::Stretch, min_height: Val::Px(0.0), ..default() }).with_children(|cols| {
-                // Market.
-                panel(cols, Val::Percent(24.0), |p| {
-                    title(p, &fonts, "MARKET", 20.0);
-                    label(p, format!("Cargo {} / {}", profile.cargo_used(), stats.cargo), 15.0, Color::srgb(0.8, 0.85, 0.95));
-                    let mut items: Vec<_> = profile.cargo.iter().filter(|(_, n)| **n > 0).collect();
-                    items.sort_by(|a, b| a.0.cmp(b.0));
-                    if items.is_empty() {
-                        label(p, "The hold is empty. Lower your shields near broken asteroids to tractor in ore.", 14.0, Color::srgb(0.6, 0.65, 0.75));
-                    }
-                    for (id, n) in items {
-                        let m = data().material(id);
-                        let c = rgb(&m.color);
-                        label(p, format!("{} x{}   {:.0} cr", m.name, n, *n as f32 * m.price), 15.0, Color::srgb(c[0], c[1], c[2]));
-                    }
-                    let value = profile.cargo_value();
-                    button(p, format!("Sell all  (+{:.0} cr)", value), Action::SellCargo, value > 0.0, Val::Percent(100.0));
-                    p.spawn(Node { height: Val::Px(12.0), ..default() });
-                    label(p, "Hull and shields are repaired free of charge while docked.", 13.0, Color::srgb(0.55, 0.8, 0.7));
-                });
-                // Hangar.
-                panel(cols, Val::Percent(36.0), |p| {
-                    title(p, &fonts, "HANGAR", 20.0);
-                    for h in &data().hulls {
-                        let owned = profile.owns(&h.id);
-                        let current = profile.hull == h.id;
-                        p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, width: Val::Percent(100.0), ..default() }).with_children(|row| {
-                            row.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, ..default() }).with_children(|t| {
-                                label(t, format!("{}  -  {}", h.name, h.class_name), 15.0, if current { ACCENT } else { Color::WHITE });
-                                label(t, format!("hull {:.0}  shield {:.0}  cargo {}  mounts {}{}", h.hull, h.base_shield, h.cargo, h.slots.len(),
-                                    if h.hyperdrive > 0.0 { "  hyperdrive" } else { "" }), 12.0, Color::srgb(0.6, 0.66, 0.76));
-                            });
-                            if current {
-                                button(row, "Flying", Action::FlyHull(h.id.clone()), false, Val::Px(130.0));
-                            } else if owned {
-                                button(row, "Fly", Action::FlyHull(h.id.clone()), true, Val::Px(130.0));
-                            } else {
-                                let cost = profile.price(h.cost);
-                                button(row, format!("Buy {:.0}", cost), Action::BuyHull(h.id.clone()), profile.credits >= cost, Val::Px(130.0));
-                            }
-                        });
-                    }
-                });
-                // Mounts.
-                panel(cols, Val::Percent(38.0), |p| {
-                    title(p, &fonts, &format!("{} MOUNTS", hull.name.to_uppercase()), 20.0);
-                    label(p, format!(
-                        "Hull {:.0}  Shield {:.0} (+{:.1}/s)  Accel {:.0}  Cargo {}{}{}",
-                        stats.max_hull, stats.max_shield, stats.shield_regen, stats.acceleration, stats.cargo,
-                        stats.hyperdrive.map_or(String::new(), |h| format!("  Hyperdrive x{:.1}", h)),
-                        stats.guidance.map_or(String::new(), |g| format!("  Guidance {:.0}", g.0)),
-                    ), 13.0, Color::srgb(0.65, 0.75, 0.85));
-                    let fits = profile.loadouts.get(&hull.id).cloned().unwrap_or_default();
-                    for slot in &hull.slots {
-                        let selected = yard.slot.as_deref() == Some(slot.id.as_str());
-                        p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, width: Val::Percent(100.0), ..default() }).with_children(|row| {
-                            match fits.get(&slot.id) {
-                                Some(fit) => {
-                                    let def = data().module(&fit.kind);
-                                    let c = rgb(&def.color);
-                                    label(row, format!("[{}] {} Mk {}", slot.id, def.name, fit.level), 15.0, Color::srgb(c[0], c[1], c[2]));
-                                    row.spawn(Node::default()).with_children(|b| {
-                                        match upgrade_cost(&fit.kind, fit.level) {
-                                            Some(cost) => {
-                                                let cost = profile.price(cost);
-                                                button(b, format!("Upgrade {:.0}", cost), Action::Upgrade(slot.id.clone()), profile.credits >= cost, Val::Px(140.0));
-                                            }
-                                            None => button(b, "Max level", Action::Upgrade(slot.id.clone()), false, Val::Px(140.0)),
-                                        }
-                                        let value = if profile.debug { 0 } else { sell_value(&fit.kind, fit.level) };
-                                        button(b, format!("Sell +{}", value), Action::Sell(slot.id.clone()), true, Val::Px(110.0));
-                                    });
-                                }
-                                None => {
-                                    label(row, format!("[{}] empty mount", slot.id), 15.0, Color::srgb(0.55, 0.58, 0.65));
-                                    button(row, if selected { "Choose below" } else { "Fit module" }, Action::SelectSlot(slot.id.clone()), !selected, Val::Px(140.0));
-                                }
-                            }
-                        });
-                    }
-                    if let Some(slot) = yard.slot.clone() {
-                        if !fits.contains_key(&slot) {
-                            p.spawn(Node { height: Val::Px(8.0), ..default() });
-                            label(p, format!("Modules for mount [{}]", slot), 15.0, ACCENT);
-                            for m in &data().modules {
-                                let cost = profile.price(m.cost);
-                                let fits_hull = m.min_hull_mass <= 0.0 || hull.mass >= m.min_hull_mass;
-                                p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, width: Val::Percent(100.0), ..default() }).with_children(|row| {
-                                    let c = rgb(&m.color);
-                                    let note = module_note(&m.id);
-                                    label(row, format!("{}  {}", m.name, note), 13.0, if fits_hull { Color::srgb(c[0], c[1], c[2]) } else { Color::srgb(0.45, 0.45, 0.5) });
-                                    let text = if fits_hull { format!("Buy {:.0}", cost) } else { "Hull too small".into() };
-                                    button(row, text, Action::Install(slot.clone(), m.id.clone()), fits_hull && profile.credits >= cost, Val::Px(140.0));
-                                });
-                            }
-                        }
-                    }
-                });
-            });
-        });
-}
-
-fn module_note(id: &str) -> String {
-    let s = crate::data::module_stats(id, 1);
-    match id {
-        "minigun" => format!("kinetic, {:.0} dmg x {:.0}/s", stat(&s, "damage"), stat(&s, "fireRate")),
-        "staff" => format!("energy, {:.0} dmg splash", stat(&s, "damage")),
-        "beam" => format!("energy beam, {:.0} dps", stat(&s, "dps")),
-        "missile" => format!("kinetic, {:.0} dmg blast", stat(&s, "damage")),
-        "drones" => format!("energy swarm x{:.0}", stat(&s, "count")),
-        "engine" => format!("+{:.0} thrust", stat(&s, "thrust")),
-        "shield" => format!("+{:.0} shield", stat(&s, "capacity")),
-        "armor" => format!("+{:.0} hull", stat(&s, "hull")),
-        "cargo" => format!("+{:.0} cargo", stat(&s, "capacity")),
-        "guidance" => "auto-targeting & homing".into(),
-        "hyperdrive" => "interstellar jumps".into(),
-        "scanner" => "longer radar".into(),
-        "magnet" => "longer tractor".into(),
-        _ => String::new(),
-    }
 }
 
 pub fn rebuild_overlay(mut commands: Commands, overlay: Res<Overlay>, mut last: Local<Option<Overlay>>, sim: Res<Sim>, fonts: Res<Fonts>, old: Query<Entity, With<OverlayRoot>>) {
@@ -526,15 +385,37 @@ pub fn handle_actions(
                 yard.dirty = true;
             }
             Action::SelectSlot(slot) => {
-                yard.slot = Some(slot);
+                let hull = profile.hull.clone();
+                let empty = !profile.loadouts.get(&hull).is_some_and(|f| f.contains_key(&slot));
+                match yard.armed.clone() {
+                    // A module is picked and the mount is free: fit it.
+                    Some(kind) if empty => {
+                        yard.message = match profile.install(&slot, &kind) {
+                            Ok(()) => format!("{} fitted.", data().module(&kind).name),
+                            Err(e) => e,
+                        };
+                        if profile.credits < profile.price(data().module(&kind).cost) {
+                            yard.armed = None;
+                        }
+                        yard.slot = Some(slot);
+                    }
+                    _ => yard.slot = if yard.slot.as_deref() == Some(slot.as_str()) { None } else { Some(slot) },
+                }
                 yard.dirty = true;
             }
-            Action::Install(slot, kind) => {
-                yard.message = match profile.install(&slot, &kind) {
-                    Ok(()) => format!("Fitted a {}.", data().module(&kind).name),
-                    Err(e) => e,
-                };
-                yard.slot = None;
+            Action::Arm(kind) => {
+                yard.armed = if yard.armed.as_deref() == Some(kind.as_str()) { None } else { Some(kind) };
+                yard.dirty = true;
+            }
+            Action::Tab(tab) => {
+                yard.tab = tab;
+                yard.armed = None;
+                yard.dirty = true;
+            }
+            Action::SellMaterial(id) => {
+                let earned = profile.sell_material(&id);
+                yard.message = format!("Sold {} for {:.0} credits.", data().material(&id).name, earned);
+                sounds.play("scan", 0.5, 1.2);
                 yard.dirty = true;
             }
             Action::Upgrade(slot) => {

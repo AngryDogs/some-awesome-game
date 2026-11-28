@@ -200,12 +200,14 @@ impl Ship {
         // Ships drawn with an imported model get a shield that encloses the whole model.
         crate::models::fit_shield(&mut stats.hull);
         let u = stats.hull.module_scale;
+        // Guns fire from the turrets on the hull's top deck.
+        let deck = crate::visuals::deck_height(&stats.hull);
         let turrets = stats
             .modules
             .iter()
             .filter(|m| TURRETS.contains(&m.kind.as_str()))
             .map(|m| Turret {
-                kind: m.kind.clone(), stats: m.stats.clone(), local: Vec3::new(m.slot.x, 2.0 * u, m.slot.y),
+                kind: m.kind.clone(), stats: m.stats.clone(), local: Vec3::new(m.slot.x, deck + 2.0 * u, m.slot.y),
                 aim: Vec3::X, cooldown: 0.0, target: None, heat: 0.0, overheated: false, beam_time: 0.0, beam: None,
             })
             .collect();

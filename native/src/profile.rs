@@ -173,6 +173,14 @@ impl Profile {
         self.cargo.iter().map(|(id, n)| *n as f64 * data().material(id).price as f64).sum::<f64>() + 0.0
     }
 
+    pub fn sell_material(&mut self, id: &str) -> f64 {
+        let n = self.cargo.remove(id).unwrap_or(0);
+        let earned = n as f64 * data().material(id).price as f64;
+        self.credits += earned;
+        self.save();
+        earned
+    }
+
     pub fn sell_cargo(&mut self) -> f64 {
         let earned = self.cargo_value();
         self.cargo.clear();

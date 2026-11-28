@@ -69,6 +69,8 @@ pub struct Art {
     rocks: Vec<Handle<Mesh>>,
     rock_mats: HashMap<String, Handle<crate::fx::RockMaterial>>,
     pub rock_chunks: Vec<Handle<Mesh>>,
+    /// Module models per (kind, level): base, optional turning barrel, material.
+    pub modules: HashMap<(String, u32), (Handle<Mesh>, Option<Handle<Mesh>>, Handle<StandardMaterial>)>,
     /// Code-built ships (hull, accent, glow meshes).
     proc_ships: HashMap<String, (Handle<Mesh>, Handle<Mesh>, Handle<Mesh>)>,
     hulls: HashMap<String, (Handle<Mesh>, Handle<Mesh>, Handle<StandardMaterial>, Handle<StandardMaterial>)>,
@@ -145,6 +147,26 @@ pub fn setup_art(
         rocks,
         rock_mats,
         rock_chunks: (0..4).map(|i| meshes.add(crate::meshes::chunk_mesh(i))).collect(),
+        modules: {
+            let mut out = HashMap::new();
+            for m in &data().modules {
+                let c = rgb(&m.color);
+                let l = Color::srgb(c[0], c[1], c[2]).to_linear();
+                // Dark gunmetal body with a glow of the module's colour.
+                let mat = mats.add(StandardMaterial {
+                    base_color: Color::srgb(0.32 + c[0] * 0.12, 0.33 + c[1] * 0.12, 0.36 + c[2] * 0.12),
+                    emissive: LinearRgba::rgb(l.red * 0.35, l.green * 0.35, l.blue * 0.35),
+                    metallic: 0.7,
+                    perceptual_roughness: 0.4,
+                    ..default()
+                });
+                for level in 1..=data().max_level {
+                    let mm = crate::meshes::module_meshes(&m.id, level);
+                    out.insert((m.id.clone(), level), (meshes.add(mm.base), mm.barrel.map(|b| meshes.add(b)), mat.clone()));
+                }
+            }
+            out
+        },
         proc_ships: data()
             .hulls
             .iter()
@@ -458,15 +480,92 @@ pub fn sync_missiles(mut commands: Commands, sim: Res<Sim>, art: Res<Art>, mut q
     }
 }
 
-pub fn sync_ships(
-    mut commands: Commands,
-    sim: Res<Sim>,
-    art: Res<Art>,
-    models: Res<crate::models::Models>,
-    mut shield_mats: ResMut<Assets<crate::fx::ShieldMaterial>>,
-    mut hull_mats: ResMut<Assets<crate::fx::HullMaterial>>,
-    mut q: Query<(Entity, &ShipVis, &mut Transform, &mut Visibility)>,
-) {
+/// Everything needed to put a ship on screen.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ShipSpawner<'w> {
+    pub art: Res<'w, Art>,
+    pub models: Res<'w, crate::models::Models>,
+    pub shield_mats: ResMut<'w, Assets<crate::fx::ShieldMaterial>>,
+    pub hull_mats: ResMut<'w, Assets<crate::fx::HullMaterial>>,
+}
+
+/// A turret barrel that turns to follow its turret's aim (or sweeps, in the shipyard).
+#[derive(Component)]
+pub struct TurretAim {
+    pub ship: u64,
+    pub turret: usize,
+}
+
+/// Where fitted modules sit: on the hull's top deck.
+pub fn deck_height(hull: &crate::data::HullDef) -> f32 {
+    match crate::models::model_size(&hull.id).zip(crate::models::ship_transform(hull)) {
+        Some((size, t)) => size[1] * t.scale.x * 0.32,
+        None => (hull.radius * 0.2).max(2.5) * 0.5 + 0.5,
+    }
+}
+
+/// Spawns a ship's visuals (hull, modules, shield, engine glow) under a new entity and
+/// returns it. `id` ties the shield, engines and turrets to the simulated ship.
+pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, light: bool) -> Entity {
+    let art = &sp.art;
+    let h = &ship.stats.hull;
+    let id = ship.id;
+    let (body, edges, body_mat, edge_mat) = art.hulls.get(&h.id).cloned().expect("hull art");
+    let exhaust = art.exhaust_mats.get(&h.id).cloned().unwrap();
+    let (c, radii) = ship.shield_shape();
+    let shield_mat = sp.shield_mats.add(crate::fx::ShieldMaterial::new(rgb(&h.shield_color), 0.006, 0.08, 1.0));
+    let model = sp.models.scene(&h.id).zip(crate::models::ship_transform(h));
+    let proc = art.proc_ships.get(&h.id).cloned().zip(crate::models::ship_transform(h));
+    let (main, dark) = if proc.is_some() {
+        (Some(sp.hull_mats.add(crate::fx::hull_material(crate::models::hull_plating(h).0))), Some(sp.hull_mats.add(crate::fx::hull_material(crate::models::accent_plating(h).0))))
+    } else {
+        (None, None)
+    };
+    let deck = deck_height(h);
+    let u = h.module_scale;
+    commands
+        .spawn((Transform::from_translation(ship.pos).with_rotation(ship.rot), Visibility::Visible))
+        .with_children(|p| {
+            // The imported model, a ship built in code, or the hull built from its line art.
+            if let Some((scene, transform)) = model {
+                p.spawn((SceneRoot(scene), transform, crate::models::hull_plating(h)));
+            } else if let Some(((hull_mesh, accent_mesh, glow_mesh), transform)) = proc {
+                p.spawn((transform, Visibility::Inherited)).with_children(|m| {
+                    m.spawn((Mesh3d(hull_mesh), MeshMaterial3d(main.unwrap())));
+                    m.spawn((Mesh3d(accent_mesh), MeshMaterial3d(dark.unwrap())));
+                    m.spawn((Mesh3d(glow_mesh), MeshMaterial3d(art.engine_glow.clone())));
+                });
+            } else {
+                p.spawn((Mesh3d(body), MeshMaterial3d(body_mat), Transform::default()));
+                p.spawn((Mesh3d(edges), MeshMaterial3d(edge_mat), Transform::default()));
+            }
+            // Fitted modules at their mounts; turret barrels turn to aim.
+            let mut turret = 0;
+            for m in &ship.stats.modules {
+                let Some((base, barrel, mat)) = art.modules.get(&(m.kind.clone(), m.level)).cloned() else { continue };
+                let k = u * 0.9;
+                p.spawn((Mesh3d(base), MeshMaterial3d(mat.clone()), Transform::from_xyz(m.slot.x, deck, m.slot.y).with_scale(Vec3::splat(k))))
+                    .with_children(|b| {
+                        if let Some(barrel) = barrel {
+                            b.spawn((Mesh3d(barrel), MeshMaterial3d(mat.clone()), Transform::from_xyz(0.0, 0.6, 0.0), TurretAim { ship: id, turret }));
+                        }
+                    });
+                if crate::data::TURRETS.contains(&m.kind.as_str()) {
+                    turret += 1;
+                }
+            }
+            p.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(shield_mat.clone()), Transform::from_translation(c).with_scale(radii), ShieldVis(id, shield_mat)));
+            for en in &h.engines {
+                p.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(exhaust.clone()), Transform::from_xyz(en.x, 0.0, en.y), EngineGlow(id, en.size)));
+            }
+            if light {
+                p.spawn((PointLight { color: Color::srgb(0.9, 0.95, 1.0), intensity: 2.0e6, range: 600.0, ..default() }, Transform::from_xyz(h.radius * 1.5, h.radius * 0.6 + 20.0, 0.0)));
+            }
+        })
+        .id()
+}
+
+pub fn sync_ships(mut commands: Commands, sim: Res<Sim>, mut sp: ShipSpawner, mut q: Query<(Entity, &ShipVis, &mut Transform, &mut Visibility)>) {
     let index: HashMap<u64, usize> = sim.ships.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
     let mut seen = std::collections::HashSet::new();
     for (e, v, mut t, mut vis) in &mut q {
@@ -485,47 +584,37 @@ pub fn sync_ships(
         if seen.contains(&s.id) {
             continue;
         }
-        let h = &s.stats.hull;
-        let Some((body, edges, body_mat, edge_mat)) = art.hulls.get(&h.id).cloned() else { continue };
-        let exhaust = art.exhaust_mats.get(&h.id).cloned().unwrap();
-        let (c, radii) = s.shield_shape();
-        let shield_mat = shield_mats.add(crate::fx::ShieldMaterial::new(rgb(&h.shield_color), 0.006, 0.08, 1.0));
-        let id = s.id;
-        commands
-            .spawn((Transform::from_translation(s.pos).with_rotation(s.rot), Visibility::Visible, ShipVis(s.id, h.id.clone())))
-            .with_children(|p| {
-                // The imported model when there is one, otherwise the hull built from its line art.
-                match models.scene(&h.id).zip(crate::models::ship_transform(h)) {
-                    Some((scene, transform)) => {
-                        p.spawn((SceneRoot(scene), transform, crate::models::hull_plating(h)));
-                    }
-                    None => match art.proc_ships.get(&h.id).zip(crate::models::ship_transform(h)) {
-                        // A ship built in code (Aurora), painted by the hull plating shader.
-                        Some(((hull_mesh, accent_mesh, glow_mesh), transform)) => {
-                            let main = hull_mats.add(crate::fx::hull_material(crate::models::hull_plating(h).0));
-                            let dark = hull_mats.add(crate::fx::hull_material(crate::models::accent_plating(h).0));
-                            p.spawn((transform, Visibility::Inherited)).with_children(|m| {
-                                m.spawn((Mesh3d(hull_mesh.clone()), MeshMaterial3d(main)));
-                                m.spawn((Mesh3d(accent_mesh.clone()), MeshMaterial3d(dark)));
-                                m.spawn((Mesh3d(glow_mesh.clone()), MeshMaterial3d(art.engine_glow.clone())));
-                            });
-                        }
-                        None => {
-                            p.spawn((Mesh3d(body), MeshMaterial3d(body_mat), Transform::default()));
-                            p.spawn((Mesh3d(edges), MeshMaterial3d(edge_mat), Transform::default()));
-                        }
-                    },
-                }
-                p.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(shield_mat.clone()), Transform::from_translation(c).with_scale(radii), ShieldVis(id, shield_mat)));
-                for en in &h.engines {
-                    p.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(exhaust.clone()), Transform::from_xyz(en.x, 0.0, en.y), EngineGlow(id, en.size)));
-                }
-                if s.side == Side::Player {
-                    p.spawn((PointLight { color: Color::srgb(0.9, 0.95, 1.0), intensity: 2.0e6, range: 600.0, ..default() }, Transform::from_xyz(h.radius * 1.5, h.radius * 0.6 + 20.0, 0.0)));
-                }
-            });
+        let e = spawn_ship(&mut commands, &mut sp, s, s.side == Side::Player);
+        commands.entity(e).insert(ShipVis(s.id, s.stats.hull.id.clone()));
     }
 }
+
+/// Turns turret barrels toward their aim, smoothly, never down into the hull.
+pub fn aim_turrets(sim: Option<Res<Sim>>, time: Res<Time>, mut q: Query<(&TurretAim, &mut Transform)>) {
+    let dt = time.delta_secs();
+    let index: HashMap<u64, usize> = sim.as_ref().map(|s| s.ships.iter().enumerate().map(|(i, s)| (s.id, i)).collect()).unwrap_or_default();
+    for (ta, mut t) in &mut q {
+        let want = match sim.as_ref().zip(index.get(&ta.ship)) {
+            Some((sim, &i)) if ta.ship != SHOWROOM_SHIP => {
+                let s = &sim.ships[i];
+                let Some(turret) = s.turrets.get(ta.turret) else { continue };
+                let mut d = s.rot.inverse() * turret.aim;
+                d.y = d.y.max(-0.15);
+                d.normalize_or(Vec3::X)
+            }
+            // In the shipyard: a slow, lazy sweep, each turret a little out of step.
+            _ => {
+                let a = time.elapsed_secs() * 0.6 + ta.turret as f32 * 1.7;
+                Vec3::new(a.cos(), 0.15 + 0.1 * (a * 1.3).sin(), a.sin()).normalize()
+            }
+        };
+        let target = Quat::from_rotation_arc(Vec3::X, want);
+        t.rotation = t.rotation.slerp(target, (dt * 8.0).min(1.0));
+    }
+}
+
+/// The ship id used for the shipyard's display ship.
+pub const SHOWROOM_SHIP: u64 = u64::MAX;
 
 pub fn update_ship_fx(
     sim: Res<Sim>,
