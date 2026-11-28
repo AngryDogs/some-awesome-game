@@ -44,7 +44,8 @@
     "forward": "-x",
     "triangles": 40000,
     "texture": 1024,
-    "sloppy": true
+    "rebuild_normals": true,
+    "error": 0.01
   },
   "hatak": {
     "uid": "b8134aff08d645d8b72869f69d1989df",

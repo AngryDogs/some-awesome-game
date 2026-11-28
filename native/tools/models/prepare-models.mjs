@@ -8,7 +8,7 @@
 
 import { NodeIO, getBounds } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-import { weld, simplify, dedup, prune, textureCompress, compactPrimitive } from '@gltf-transform/functions';
+import { weld, simplify, dedup, prune, textureCompress, compactPrimitive, normals } from '@gltf-transform/functions';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 import fs from 'node:fs';
@@ -155,6 +155,15 @@ for (const [name, cfg] of Object.entries(models)) {
   wrapper.setTranslation(center.map(c => -c * s));
 
   const before = triangles(doc);
+  // Flat-shaded models store a normal and tangent per face, so no two triangles share a
+  // vertex and nothing can be simplified. Drop them (keeping positions and texture
+  // coordinates), weld, simplify, then rebuild flat normals; Bevy regenerates tangents.
+  if (cfg.rebuild_normals) {
+    for (const mesh of root.listMeshes()) for (const prim of mesh.listPrimitives()) {
+      prim.setAttribute('NORMAL', null);
+      prim.setAttribute('TANGENT', null);
+    }
+  }
   const ops = [dedup(), weld()];
   if (cfg.triangles && before > cfg.triangles && cfg.sloppy) {
     // Meshes where every triangle has its own vertices (flat-shaded "triangle soup") can't
@@ -163,6 +172,7 @@ for (const [name, cfg] of Object.entries(models)) {
   } else if (cfg.triangles && before > cfg.triangles) {
     ops.push(simplify({ simplifier: MeshoptSimplifier, ratio: cfg.triangles / before, error: cfg.error || 0.002 }));
   }
+  if (cfg.rebuild_normals) ops.push(normals({ overwrite: true }));
   // Textures: at most `texture` pixels square, stored as JPEG unless a material needs alpha.
   const texSize = cfg.texture || 512;
   const alpha = root.listMaterials().some(m => m.getAlphaMode() !== 'OPAQUE');
