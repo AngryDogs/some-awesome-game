@@ -18,7 +18,7 @@ const MAX_SPEED: f32 = 400.0;
 /// Flight pace: ships accelerate and turn at this fraction of their rated figures, for
 /// steadier, less twitchy flying.
 const THRUST_PACE: f32 = 0.55;
-const TURN_PACE: f32 = 0.6;
+const TURN_PACE: f32 = 0.22;
 const MASS_UNIT: f32 = 300.0;
 const SPREAD: f32 = 0.012;
 const HEAT_COOLING: f32 = 0.35;
@@ -2454,5 +2454,58 @@ impl SeededRng {
         t = (t ^ (t >> 15)).wrapping_mul(t | 1);
         t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
         (t ^ (t >> 14)) as f32 / 4294967296.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Holds one control for a while (with full thrust) and reports where the nose points
+    /// and how far the ship moved, in world space.
+    fn fly(setup: impl Fn(&mut Controls)) -> (Vec3, Vec3) {
+        let profile = Profile::default();
+        let mut sim = Sim::new(&profile);
+        let mut sounds = Sounds::default();
+        let mut p2 = profile.clone();
+        sim.ships.truncate(1);
+        sim.rocks.clear();
+        let start = sim.player().pos;
+        for _ in 0..60 {
+            let mut c = Controls { thrust: 1.0, ..Default::default() };
+            setup(&mut c);
+            sim.controls = c;
+            sim.rocks.clear();
+            sim.step(1.0 / 60.0, &mut p2, &mut sounds);
+        }
+        (sim.player().forward(), sim.player().pos - start)
+    }
+
+    #[test]
+    fn pitch_turns_the_nose_up_and_down() {
+        let (up_fwd, up_moved) = fly(|c| c.pitch = 1.0);
+        let (down_fwd, down_moved) = fly(|c| c.pitch = -1.0);
+        println!("pitch up: forward {up_fwd:?} moved {up_moved:?}");
+        println!("pitch down: forward {down_fwd:?} moved {down_moved:?}");
+        assert!(up_fwd.y > 0.3 && up_moved.y > 5.0, "pitching up should climb");
+        assert!(down_fwd.y < -0.3 && down_moved.y < -5.0, "pitching down should dive");
+        // Even the nimblest fighter turns slowly enough to aim: still nose-forward after 1 s.
+        assert!(up_fwd.x > 0.3, "turning too fast: {up_fwd:?}");
+    }
+
+    #[test]
+    fn lift_moves_up_and_down() {
+        let (_, up) = fly(|c| { c.thrust = 0.0; c.lift = 1.0; });
+        let (_, down) = fly(|c| { c.thrust = 0.0; c.lift = -1.0; });
+        println!("lift up moved {up:?}, lift down moved {down:?}");
+        assert!(up.y > 5.0 && down.y < -5.0);
+    }
+
+    #[test]
+    fn yaw_turns_left_and_right() {
+        let (right, _) = fly(|c| c.yaw = 1.0);
+        let (left, _) = fly(|c| c.yaw = -1.0);
+        println!("yaw right: forward {right:?}; yaw left: forward {left:?}");
+        assert!(right.z > 0.3 && left.z < -0.3);
     }
 }

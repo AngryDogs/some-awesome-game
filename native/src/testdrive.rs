@@ -177,6 +177,7 @@ pub fn drive(
             p.hidden = true;
             p.auto_target = false;
             rig.zoom = 0.3;
+            rig.zoom_target = 0.3;
             for (i, hull) in ["x302", "glider", "jumper", "alkesh"].iter().enumerate() {
                 park(&mut sim, hull, base + Vec3::new(300.0, 0.0, -195.0 + i as f32 * 130.0), Vec3::new(-0.35, 0.0, 1.0));
             }
@@ -186,6 +187,7 @@ pub fn drive(
             // Capital ships, further out.
             sim.ships.truncate(1);
             rig.zoom = 0.55;
+            rig.zoom_target = 0.55;
             let base = sim.player().pos;
             for (i, hull) in ["x303", "x304", "hatak", "aurora", "asgard"].iter().enumerate() {
                 park(&mut sim, hull, base + Vec3::new(1500.0, 0.0, -1100.0 + i as f32 * 550.0), Vec3::new(-0.35, 0.0, 1.0));

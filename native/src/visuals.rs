@@ -91,6 +91,8 @@ pub struct Art {
 #[derive(Resource)]
 pub struct CameraRig {
     pub zoom: f32,
+    /// Where the mouse wheel wants the zoom; `zoom` glides toward it.
+    pub zoom_target: f32,
     pub rot: Quat,
     pub far_view: bool,
     pub orbit: f32,
@@ -101,7 +103,7 @@ pub struct CameraRig {
 
 impl Default for CameraRig {
     fn default() -> Self {
-        CameraRig { zoom: 1.0, rot: Quat::from_rotation_y(-FRAC_PI_2), far_view: false, orbit: 0.0, yaw: 0.0, pitch: 0.0 }
+        CameraRig { zoom: 1.0, zoom_target: 1.0, rot: Quat::from_rotation_y(-FRAC_PI_2), far_view: false, orbit: 0.0, yaw: 0.0, pitch: 0.0 }
     }
 }
 
@@ -511,7 +513,7 @@ pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, li
     let (body, edges, body_mat, edge_mat) = art.hulls.get(&h.id).cloned().expect("hull art");
     let exhaust = art.exhaust_mats.get(&h.id).cloned().unwrap();
     let (c, radii) = ship.shield_shape();
-    let shield_mat = sp.shield_mats.add(crate::fx::ShieldMaterial::new(rgb(&h.shield_color), 0.0, 0.05, 1.0));
+    let shield_mat = sp.shield_mats.add(crate::fx::ShieldMaterial::new(rgb(&h.shield_color), 0.0, 0.0, 1.0));
     let model = sp.models.scene(&h.id).zip(crate::models::ship_transform(h));
     let proc = art.proc_ships.get(&h.id).cloned().zip(crate::models::ship_transform(h));
     let (main, dark) = if proc.is_some() {
@@ -887,8 +889,10 @@ pub fn update_camera(
 ) {
     let dt = time.delta_secs().min(0.05);
     if scroll.delta.y != 0.0 {
-        rig.zoom = (rig.zoom * (1.0 - scroll.delta.y.clamp(-3.0, 3.0) * 0.1)).clamp(0.35, 12.0);
+        rig.zoom_target = (rig.zoom_target * (1.0 - scroll.delta.y.clamp(-2.0, 2.0) * 0.04)).clamp(0.35, 12.0);
     }
+    // Glide to the wanted distance instead of jumping a step per wheel notch.
+    rig.zoom += (rig.zoom_target - rig.zoom) * (1.0 - (-dt * 4.0).exp());
     let Ok(mut t) = cam.single_mut() else { return };
     let p = sim.player();
     // In the wormhole / hyperspace the camera moves far away from the scenery so only the

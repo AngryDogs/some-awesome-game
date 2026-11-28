@@ -34,6 +34,8 @@ pub struct Scrolls;
 pub struct Turntable {
     pub angle: f32,
     pub zoom: f32,
+    /// Where the mouse wheel wants the zoom; `zoom` glides toward it.
+    pub zoom_target: f32,
 }
 
 const PANEL: Color = Color::srgba(0.03, 0.06, 0.11, 0.88);
@@ -81,6 +83,7 @@ pub fn enter(mut yard: ResMut<Yard>, mut table: ResMut<Turntable>) {
     yard.tab = YardTab::Ship;
     yard.message.clear();
     table.zoom = 1.0;
+    table.zoom_target = 1.0;
 }
 
 pub fn exit(mut commands: Commands, q: Query<Entity, Or<(With<Showroom>, With<YardRoot>)>>) {
@@ -375,8 +378,10 @@ pub fn turntable(
 ) {
     let over_panel = panels.iter().any(|p| p.mouse_over());
     if scroll.delta.y != 0.0 && !over_panel {
-        table.zoom = (table.zoom * (1.0 - scroll.delta.y.clamp(-3.0, 3.0) * 0.08)).clamp(0.45, 2.5);
+        table.zoom_target = (table.zoom_target * (1.0 - scroll.delta.y.clamp(-2.0, 2.0) * 0.035)).clamp(0.45, 2.5);
     }
+    let k = 1.0 - (-time.delta_secs().min(0.05) * 4.0).exp();
+    table.zoom += (table.zoom_target - table.zoom) * k;
     if yard.slot.is_none() && yard.armed.is_none() {
         table.angle += time.delta_secs() * 0.12;
     }
