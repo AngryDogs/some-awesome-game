@@ -204,6 +204,8 @@ impl Material for TravelMaterial {
 pub struct HorizonParams {
     /// x: mode (0 puddle, 1 kawoosh), y: brightness, z: forming / unstable 0..1, w: fade
     pub mode: Vec4,
+    /// x: radius of the opening, y: depth of the bowl, z: wave height (all in mesh units)
+    pub shape: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -215,6 +217,9 @@ pub struct HorizonMaterial {
 }
 
 impl Material for HorizonMaterial {
+    fn vertex_shader() -> ShaderRef {
+        HORIZON_SHADER.into()
+    }
     fn fragment_shader() -> ShaderRef {
         HORIZON_SHADER.into()
     }
@@ -230,6 +235,40 @@ impl Material for HorizonMaterial {
         descriptor.primitive.cull_mode = None;
         Ok(())
     }
+}
+
+/// A disc in the XY plane facing +Z, finely divided in rings so its surface can ripple.
+/// uv: (0.5, 0.5) at the centre, the rim on the unit circle around it.
+pub fn disc_mesh(radius: f32, rings: u32, segments: u32) -> Mesh {
+    let mut pos = vec![[0.0, 0.0, 0.0]];
+    let mut uv = vec![[0.5, 0.5]];
+    for j in 1..=rings {
+        let r = j as f32 / rings as f32;
+        for i in 0..segments {
+            let a = i as f32 / segments as f32 * std::f32::consts::TAU;
+            pos.push([a.cos() * r * radius, a.sin() * r * radius, 0.0]);
+            uv.push([0.5 + 0.5 * a.cos() * r, 0.5 + 0.5 * a.sin() * r]);
+        }
+    }
+    let mut idx = Vec::new();
+    for i in 0..segments {
+        idx.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % segments]);
+    }
+    for j in 1..rings {
+        let a0 = 1 + (j - 1) * segments;
+        let b0 = 1 + j * segments;
+        for i in 0..segments {
+            let (a, a1) = (a0 + i, a0 + (i + 1) % segments);
+            let (b, b1) = (b0 + i, b0 + (i + 1) % segments);
+            idx.extend_from_slice(&[a, b, b1, a, b1, a1]);
+        }
+    }
+    let n = pos.len();
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; n])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(Indices::U32(idx))
 }
 
 /// The kawoosh: a fat, blunt-ended body along +Z from the gate plane (z = 0) to its front

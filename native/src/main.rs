@@ -17,7 +17,7 @@ mod ui;
 mod visuals;
 
 use bevy::prelude::*;
-use bevy::window::{PresentMode, PrimaryWindow, WindowMode};
+use bevy::window::{CursorGrabMode, PresentMode, PrimaryWindow, WindowMode};
 use profile::Profile;
 use sim::*;
 use sound::{Loops, Sounds};
@@ -143,6 +143,7 @@ fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
 fn show_cursor(mut window: Query<&mut Window, With<PrimaryWindow>>) {
     if let Ok(mut w) = window.single_mut() {
         w.cursor_options.visible = true;
+        w.cursor_options.grab_mode = CursorGrabMode::None;
     }
 }
 
@@ -169,14 +170,33 @@ fn flight_input(
     mut sounds: ResMut<Sounds>,
     mut mouse: ResMut<hud::Mouse>,
     mut rig: ResMut<visuals::CameraRig>,
+    motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
     mut next: ResMut<NextState<Screen>>,
     mut dial: ResMut<DialSequence>,
     test: Res<testdrive::TestInput>,
 ) {
     let Ok(mut window) = window.single_mut() else { return };
-    let flying = *overlay == Overlay::None;
+    let flying = *overlay == Overlay::None && sim.player().alive;
+    // In flight the mouse swings the camera round the ship: the cursor is hidden and held,
+    // and the guns aim at the crosshair in the middle of the screen.
     window.cursor_options.visible = !flying;
-    let cursor = test.cursor.or(window.cursor_position());
+    window.cursor_options.grab_mode = if !flying {
+        CursorGrabMode::None
+    } else if cfg!(target_os = "macos") {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::Confined
+    };
+    let centre = Vec2::new(window.width() / 2.0, window.height() / 2.0);
+    let cursor = test.cursor.or(if flying { Some(centre) } else { window.cursor_position() });
+    if flying {
+        rig.yaw = (rig.yaw - motion.delta.x * 0.0025).rem_euclid(std::f32::consts::TAU);
+        rig.pitch = (rig.pitch - motion.delta.y * 0.0025).clamp(-1.3, 1.0);
+        if buttons.just_pressed(MouseButton::Middle) {
+            rig.yaw = 0.0;
+            rig.pitch = 0.0;
+        }
+    }
     mouse.0 = cursor;
     let mut c = Controls::default();
     if keys.just_pressed(KeyCode::Escape) {
@@ -243,7 +263,9 @@ fn flight_input(
         sim.banner(if on { "Turret auto-targeting ON" } else { "Turret auto-targeting OFF" }, 1.4);
     }
     if keys.just_pressed(KeyCode::KeyV) {
-        rig.far_view = !rig.far_view;
+        // Back to the view straight behind the ship.
+        rig.yaw = 0.0;
+        rig.pitch = 0.0;
     }
     for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6].iter().enumerate() {
         if keys.just_pressed(*k) {

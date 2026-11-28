@@ -14,7 +14,11 @@ use std::collections::{HashMap, HashSet};
 pub const BULLET_SPEED: f32 = 1400.0;
 pub const PLASMA_SPEED: f32 = 650.0;
 const SECONDARY: f32 = 0.6;
-const MAX_SPEED: f32 = 700.0;
+const MAX_SPEED: f32 = 400.0;
+/// Flight pace: ships accelerate and turn at this fraction of their rated figures, for
+/// steadier, less twitchy flying.
+const THRUST_PACE: f32 = 0.55;
+const TURN_PACE: f32 = 0.6;
 const MASS_UNIT: f32 = 300.0;
 const SPREAD: f32 = 0.012;
 const HEAT_COOLING: f32 = 0.35;
@@ -200,14 +204,12 @@ impl Ship {
         // Ships drawn with an imported model get a shield that encloses the whole model.
         crate::models::fit_shield(&mut stats.hull);
         let u = stats.hull.module_scale;
-        // Guns fire from the turrets on the hull's top deck.
-        let deck = crate::visuals::deck_height(&stats.hull);
         let turrets = stats
             .modules
             .iter()
             .filter(|m| TURRETS.contains(&m.kind.as_str()))
             .map(|m| Turret {
-                kind: m.kind.clone(), stats: m.stats.clone(), local: Vec3::new(m.slot.x, deck + 2.0 * u, m.slot.y),
+                kind: m.kind.clone(), stats: m.stats.clone(), local: crate::models::mount_position(&stats.hull, &m.slot) + Vec3::Y * u,
                 aim: Vec3::X, cooldown: 0.0, target: None, heat: 0.0, overheated: false, beam_time: 0.0, beam: None,
             })
             .collect();
@@ -251,7 +253,7 @@ impl Ship {
     /// Shield ellipsoid: centre and radii in the ship frame.
     pub fn shield_shape(&self) -> (Vec3, Vec3) {
         let s = &self.stats.hull.shield;
-        let height = if s.height > 0.0 { s.height } else { (s.rx.min(s.ry) * 0.7).max(8.0) };
+        let height = if s.height > 0.0 { s.height } else { (s.rx.min(s.ry) * 0.85).max(8.0) };
         (Vec3::new(s.x, 0.0, s.y), Vec3::new(s.rx, height, s.ry))
     }
     /// Remember where something struck the shield, for the ripple effect.
@@ -1006,8 +1008,8 @@ impl Sim {
             let target = if s.shield_up() { 1.0 } else { 0.0 };
             s.shield_level += (target - s.shield_level) * (dt * 4.0).min(1.0);
             // Rotation: controls set a wanted turn rate, the thrusters chase it.
-            let max_turn = s.stats.max_turn;
-            let accel = s.stats.angular_acceleration * 1.2;
+            let max_turn = s.stats.max_turn * TURN_PACE;
+            let accel = s.stats.angular_acceleration * 1.2 * TURN_PACE;
             let want = Vec3::new(c.roll.clamp(-1.0, 1.0) * max_turn * 1.3, -c.yaw.clamp(-1.0, 1.0) * max_turn, c.pitch.clamp(-1.0, 1.0) * max_turn);
             let diff = want - s.ang;
             s.ang += diff.clamp(Vec3::splat(-accel * dt), Vec3::splat(accel * dt));
@@ -1015,7 +1017,7 @@ impl Sim {
                 s.rot = (s.rot * Quat::from_scaled_axis(s.ang * dt)).normalize();
             }
             // Thrust in the ship's frame.
-            let main = s.stats.acceleration;
+            let main = s.stats.acceleration * THRUST_PACE;
             let side = main * SECONDARY;
             let thrust = c.thrust.clamp(-1.0, 1.0);
             let local = Vec3::new(if thrust > 0.0 { thrust * main } else { thrust * side }, c.lift.clamp(-1.0, 1.0) * side, c.strafe.clamp(-1.0, 1.0) * side);

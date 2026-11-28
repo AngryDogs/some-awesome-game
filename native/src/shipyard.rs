@@ -8,7 +8,7 @@ use crate::data::{data, module_stats, rgb, sell_value, ship_stats, stat, upgrade
 use crate::profile::Profile;
 use crate::sim::{Ship, Side};
 use crate::ui::{button, label, title, Act, Action, Fonts, Yard, YardRoot, YardTab};
-use crate::visuals::{deck_height, MainCamera, ShipSpawner, SHOWROOM_SHIP};
+use crate::visuals::{MainCamera, ShipSpawner, SHOWROOM_SHIP};
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -404,12 +404,11 @@ pub fn place_markers(
 ) {
     let (Ok((cam, cam_t)), Ok(ship_t)) = (camera.single(), ship.single()) else { return };
     let hull = data().hull(&profile.hull);
-    let deck = deck_height(hull);
     let width = windows.iter().next().map(|w| w.width()).unwrap_or(1600.0);
     let mut selected_at = None;
     for (m, mut node) in &mut markers {
         let Some(slot) = hull.slots.iter().find(|s| s.id == m.0) else { continue };
-        let world = ship_t.transform_point(Vec3::new(slot.x, deck + hull.module_scale * 2.0, slot.y));
+        let world = ship_t.transform_point(crate::models::mount_position(hull, slot) + Vec3::Y * hull.module_scale * 1.5);
         if let Ok(p) = cam.world_to_viewport(cam_t, world) {
             node.left = Val::Px(p.x - 13.0);
             node.top = Val::Px(p.y - 13.0);

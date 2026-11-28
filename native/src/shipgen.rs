@@ -93,6 +93,18 @@ impl Builder {
     }
 }
 
+/// The measured shape (top surface, stern) of a ship built here.
+pub fn shape(hull: &str) -> Option<crate::models::Shape> {
+    let ship = build(hull)?;
+    let mut points = Vec::new();
+    for m in [&ship.hull, &ship.accent] {
+        if let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(v)) = m.attribute(Mesh::ATTRIBUTE_POSITION) {
+            points.extend_from_slice(v);
+        }
+    }
+    Some(crate::models::Shape::measure(&points, ship.size))
+}
+
 pub fn size(hull: &str) -> Option<[f32; 3]> {
     static AURORA: OnceLock<[f32; 3]> = OnceLock::new();
     static ASGARD: OnceLock<[f32; 3]> = OnceLock::new();
@@ -129,63 +141,91 @@ fn finish(parts: [Mesh; 3]) -> ProcShip {
     ProcShip { hull: a.transformed_by(t), accent: b.transformed_by(t), glow: c.transformed_by(t), size: (size * s).to_array() }
 }
 
-/// The Asgard O'Neill-class warship: an arrowhead silhouette, sleeker than the older
-/// hammerhead Beliskner class. A broad, flat arrowhead forward section; a raised central
-/// hull running back from it with a dorsal ridge; two heavy legs swept down and out at the
-/// rear; smooth grey Asgard plating with blue lights.
+/// The Asgard ship, after the Beliskner-class look (reference: ska-ara's "Asgard
+/// Bilskirnir" on Sketchfab, CC BY 4.0, used only as a guide for proportions): a flat,
+/// gabled head plate at the bow; a long tapering neck with three round domes; a broad
+/// crescent wing sweeping round the stern, its tips forming blades; two tall rounded
+/// pillars joined by a curved wall at the back; masts with blue light stacks; blue light
+/// strips. Dark grey plating with lighter pillars.
 fn asgard() -> ProcShip {
-    let mut hull = Builder::default();
-    let mut head = crate::meshes::MeshBuilder::default();
-    let mut glow = Builder::default();
-    let p = 2.6;
+    use crate::meshes::{prism, MeshBuilder};
+    let mut hull = MeshBuilder::default();
+    let mut light = MeshBuilder::default();
+    let mut glow = MeshBuilder::default();
+    let w = [1.0; 4];
+    let circle = |cx: f32, cz: f32, r: f32, n: usize| -> Vec<[f32; 2]> {
+        (0..n).map(|i| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            [cx + a.cos() * r, cz + a.sin() * r]
+        }).collect()
+    };
+    // Arc band around (cx, 0) between radii, centred on the stern direction (-X), +-span.
+    let arc = |cx: f32, r0: f32, r1: f32, span: f32, n: usize| -> Vec<[f32; 2]> {
+        let mut pts = Vec::new();
+        for i in 0..=n {
+            let a = std::f32::consts::PI - span + 2.0 * span * i as f32 / n as f32;
+            pts.push([cx + a.cos() * r1, a.sin() * r1]);
+        }
+        for i in (0..=n).rev() {
+            let a = std::f32::consts::PI - span + 2.0 * span * i as f32 / n as f32;
+            pts.push([cx + a.cos() * r0, a.sin() * r0]);
+        }
+        pts
+    };
 
-    // Arrowhead: tip forward, wide swept corners, a notch at the back where the hull joins.
-    let arrow: Vec<[f32; 2]> = vec![
-        [0.5, 0.0], [0.3, 0.07], [0.08, 0.2], [-0.06, 0.34], [-0.12, 0.33], [-0.06, 0.18], [-0.02, 0.08],
-        [-0.02, -0.08], [-0.06, -0.18], [-0.12, -0.33], [-0.06, -0.34], [0.08, -0.2], [0.3, -0.07],
-    ];
-    crate::meshes::prism(&mut head, &arrow, -0.018, 0.022, 0.012, [1.0; 4]);
-    // A second, smaller raised plate on top of the arrowhead.
-    let plate: Vec<[f32; 2]> = arrow.iter().map(|q| [q[0] * 0.72 + 0.06, q[1] * 0.6]).collect();
-    crate::meshes::prism(&mut head, &plate, 0.022, 0.04, 0.008, [1.0; 4]);
-
-    // Central hull: from under the arrowhead back to the stern, deepest at the rear.
-    hull.loft(
-        &[(0.2, 0.01, 0.01, 0.0), (0.14, 0.05, 0.04, 0.005), (0.0, 0.085, 0.07, -0.01), (-0.2, 0.095, 0.085, -0.02), (-0.4, 0.085, 0.08, -0.025), (-0.5, 0.05, 0.05, -0.02)],
-        0.0,
-        28,
-        p,
-    );
-    // Dorsal ridge and bridge.
-    hull.loft(&[(0.1, 0.005, 0.005, 0.05), (0.04, 0.03, 0.03, 0.075), (-0.3, 0.035, 0.035, 0.09), (-0.44, 0.01, 0.01, 0.07)], 0.0, 20, p);
-    hull.cuboid(Vec3::new(-0.05, 0.11, 0.0), Vec3::new(0.04, 0.012, 0.02));
-    // Rear legs, swept down and out.
-    hull.mirrored(|b, side| {
-        let start = b.pos.len();
-        let istart = b.idx.len();
-        b.loft(&[(-0.18, 0.01, 0.01, -0.04), (-0.24, 0.035, 0.03, -0.05), (-0.4, 0.03, 0.025, -0.1), (-0.5, 0.015, 0.012, -0.14)], 0.0, 14, 2.2);
-        for v in &mut b.pos[start..] {
-            let t = ((-0.18 - v[0]) / 0.32).clamp(0.0, 1.0);
-            v[2] = (0.06 + t * 0.16 + v[2]) * side;
+    // Head: a flat plate with a gabled front.
+    prism(&mut hull, &[[0.494, 0.0], [0.39, 0.26], [0.333, 0.26], [0.333, -0.26], [0.39, -0.26]], -0.022, 0.026, 0.008, w);
+    prism(&mut hull, &[[0.47, 0.0], [0.385, 0.2], [0.35, 0.2], [0.35, -0.2], [0.385, -0.2]], 0.026, 0.036, 0.004, w);
+    // Neck, wider at the head, with three raised round domes.
+    prism(&mut hull, &[[0.34, 0.14], [-0.26, 0.09], [-0.26, -0.09], [0.34, -0.14]], -0.018, 0.02, 0.006, w);
+    for x in [0.216, 0.026, -0.164] {
+        prism(&mut hull, &circle(x, 0.0, 0.085, 28), 0.02, 0.032, 0.004, w);
+        prism(&mut hull, &circle(x, 0.0, 0.055, 24), 0.032, 0.046, 0.004, w);
+        prism(&mut light, &circle(x, 0.0, 0.022, 16), 0.046, 0.054, 0.002, w);
+    }
+    // The crescent wing round the stern, with blade-like tips.
+    prism(&mut hull, &arc(0.09, 0.4, 0.59, 61f32.to_radians(), 40), -0.016, 0.016, 0.006, w);
+    for side in [1.0f32, -1.0] {
+        let tip_a = std::f32::consts::PI - side * 61f32.to_radians();
+        let (c, s) = (tip_a.cos(), tip_a.sin());
+        let o = [0.09 + c * 0.59, s * 0.59];
+        let i = [0.09 + c * 0.4, s * 0.4];
+        let tip = [0.09 + c * 0.47 + 0.11, s * 0.47 + side * 0.13];
+        let pts = if side > 0.0 { vec![o, tip, i] } else { vec![i, tip, o] };
+        prism(&mut hull, &pts, -0.012, 0.012, 0.004, w);
+        // Small domes near the tips, masts with light stacks.
+        let d = [0.09 + c * 0.5 - 0.02, s * 0.5];
+        prism(&mut hull, &circle(d[0], d[1], 0.03, 16), 0.016, 0.04, 0.006, w);
+        let m = [-0.12, 0.34 * side];
+        prism(&mut hull, &circle(m[0], m[1], 0.009, 8), 0.016, 0.17, 0.002, w);
+        for k in 0..3 {
+            let y = 0.13 + k as f32 * 0.016;
+            prism(&mut glow, &circle(m[0], m[1], 0.016, 10), y, y + 0.008, 0.002, w);
+        }
+    }
+    // Two tall rounded pillars at the stern, joined by a curved wall.
+    for side in [1.0f32, -1.0] {
+        let z = 0.18 * side;
+        let mut pillar = vec![];
+        for k in 0..=10 {
+            let a = k as f32 / 10.0 * std::f32::consts::PI;
+            pillar.push([-0.25 + 0.14 * a.cos(), z + side * 0.028 * a.sin()]);
+        }
+        for k in 0..=10 {
+            let a = std::f32::consts::PI + k as f32 / 10.0 * std::f32::consts::PI;
+            pillar.push([-0.25 + 0.14 * a.cos(), z + side * 0.028 * a.sin()]);
         }
         if side < 0.0 {
-            for tri in b.idx[istart..].chunks_mut(3) {
-                tri.swap(1, 2);
-            }
+            pillar.reverse();
         }
-    });
-    // Engines and lights: two drive glows at the stern, light strips along the arrowhead.
-    for z in [0.035, -0.035] {
-        glow.loft(&[(-0.506, 0.016, 0.016, -0.02), (-0.5, 0.02, 0.02, -0.02)], z, 16, 2.0);
+        prism(&mut light, &pillar, -0.27, 0.27, 0.01, w);
     }
-    glow.mirrored(|b, side| {
-        for k in 0..5 {
-            let x = 0.28 - k as f32 * 0.07;
-            let z = (0.08 + k as f32 * 0.045) * side;
-            b.cuboid(Vec3::new(x, 0.024, z), Vec3::new(0.018, 0.003, 0.004));
-        }
-    });
-    finish([hull.build(), head.build(), glow.build()])
+    prism(&mut light, &arc(-0.25, 0.15, 0.19, 75f32.to_radians(), 24), -0.06, 0.17, 0.008, w);
+    // Blue light strips: along the crescent's inner edge and under the neck.
+    prism(&mut glow, &arc(0.09, 0.4, 0.412, 40f32.to_radians(), 24), 0.012, 0.02, 0.002, w);
+    prism(&mut glow, &[[0.3, 0.02], [-0.24, 0.02], [-0.24, -0.02], [0.3, -0.02]], -0.026, -0.018, 0.002, w);
+
+    finish([hull.build(), light.build(), glow.build()])
 }
 
 fn aurora() -> ProcShip {

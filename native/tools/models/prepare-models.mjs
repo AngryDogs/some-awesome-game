@@ -84,6 +84,40 @@ function innerRadius(doc) {
   return best;
 }
 
+// What the game needs to put things on the model: the height of its top surface over a
+// grid (x along the length, z across), and its stern profile (for each slice across, the
+// rearmost point and its height) where the engines are. Coordinates as in the game's ship
+// frame, model centred and 1 unit long; empty cells are null.
+const GRID = 24;
+function shapeInfo(doc, dims) {
+  const top = new Array(GRID * GRID).fill(null);
+  const rear = new Array(GRID).fill(null);
+  const [sx, , sz] = dims;
+  const cell = (v, size) => Math.min(GRID - 1, Math.max(0, Math.floor((v / size + 0.5) * GRID)));
+  for (const node of doc.getRoot().listNodes()) {
+    const mesh = node.getMesh();
+    if (!mesh) continue;
+    const m = node.getWorldMatrix();
+    for (const prim of mesh.listPrimitives()) {
+      const pos = prim.getAttribute('POSITION');
+      const v = [0, 0, 0];
+      for (let i = 0; i < pos.getCount(); i++) {
+        pos.getElement(i, v);
+        const x = m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12];
+        const y = m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13];
+        const z = m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14];
+        const k = cell(x, sx) * GRID + cell(z, sz);
+        if (top[k] === null || y > top[k]) top[k] = y;
+        const r = cell(z, sz);
+        if (rear[r] === null || x < rear[r][0] - 1e-4) rear[r] = [x, y];
+        else if (Math.abs(x - rear[r][0]) < 0.02) rear[r][1] = (rear[r][1] + y) / 2;
+      }
+    }
+  }
+  const round = (a) => a === null ? null : +a.toFixed(4);
+  return { top: top.map(round), rear: rear.map(r => r === null ? null : r.map(round)) };
+}
+
 function triangles(doc) {
   let n = 0;
   for (const m of doc.getRoot().listMeshes()) for (const p of m.listPrimitives()) {
@@ -141,6 +175,7 @@ for (const [name, cfg] of Object.entries(models)) {
   manifest[name] = {
     size: dims.map(v => +v.toFixed(4)),
     inner_radius: +innerRadius(doc).toFixed(4),
+    ...shapeInfo(doc, dims),
     title: cfg.title, author: cfg.author, license: cfg.license,
     url: `https://sketchfab.com/3d-models/${cfg.uid}`,
   };

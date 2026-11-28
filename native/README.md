@@ -111,7 +111,7 @@ Stargate, or by hyperdrive on the bigger ships.
 
 | Input | Action |
 | --- | --- |
-| Mouse | Aim the guns, turrets and missiles (the ship is flown with the keyboard) |
+| Mouse | Swing the camera around the ship; guns, turrets and missiles aim at the crosshair in the middle (the ship is flown with the keyboard) |
 | Left mouse | Fire guns |
 | Right mouse / Shift | Missiles and drones |
 | W / S | Thrust / reverse |
@@ -125,7 +125,7 @@ Stargate, or by hyperdrive on the bigger ships.
 | T | Target mode: ships, asteroids or both (needs a guidance module) |
 | C | Turret auto-targeting on/off |
 | 1-6 | Switch weapon groups on/off |
-| V / mouse wheel | Far camera / zoom |
+| V / middle click / mouse wheel | Camera back behind the ship / zoom |
 | G | Use the DHD next to the Stargate. Press G again to close the gate. |
 | M | Hyperdrive star map |
 | B | Dock at Atlantis |

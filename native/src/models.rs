@@ -43,6 +43,118 @@ pub struct ModelInfo {
     pub title: String,
     pub author: String,
     pub license: String,
+    /// Top-surface height over a GRID x GRID grid (x along the length, z across).
+    #[serde(default)]
+    pub top: Vec<Option<f32>>,
+    /// Stern profile: for each slice across, the rearmost point (x, height).
+    #[serde(default)]
+    pub rear: Vec<Option<[f32; 2]>>,
+}
+
+pub const GRID: usize = 24;
+
+/// A model's measured shape (1 unit long, centred): size, top surface, stern profile.
+pub struct Shape {
+    pub size: [f32; 3],
+    pub top: Vec<Option<f32>>,
+    pub rear: Vec<Option<[f32; 2]>>,
+}
+
+impl Shape {
+    /// Measures a shape from vertex positions (for ships built in code).
+    pub fn measure(points: &[[f32; 3]], size: [f32; 3]) -> Shape {
+        let mut top = vec![None; GRID * GRID];
+        let mut rear: Vec<Option<[f32; 2]>> = vec![None; GRID];
+        let cell = |v: f32, s: f32| (((v / s + 0.5) * GRID as f32).floor() as i32).clamp(0, GRID as i32 - 1) as usize;
+        for p in points {
+            let k = cell(p[0], size[0]) * GRID + cell(p[2], size[2]);
+            top[k] = Some(top[k].map_or(p[1], |t: f32| t.max(p[1])));
+            let r = cell(p[2], size[2]);
+            if rear[r].is_none_or(|q| p[0] < q[0]) {
+                rear[r] = Some([p[0], p[1]]);
+            }
+        }
+        Shape { size, top, rear }
+    }
+
+    /// Top height near normalised (x, z), snapping to the nearest part of the hull if that
+    /// spot is off the model. Returns (x, height, z) on the hull.
+    pub fn on_top(&self, x: f32, z: f32) -> Vec3 {
+        let cx = |i: usize| (i as f32 + 0.5) / GRID as f32 - 0.5;
+        let mut best = (f32::MAX, Vec3::new(x, 0.0, z));
+        for i in 0..GRID {
+            for j in 0..GRID {
+                let Some(h) = self.top[i * GRID + j] else { continue };
+                let (px, pz) = (cx(i) * self.size[0], cx(j) * self.size[2]);
+                let d = (px - x).powi(2) + (pz - z).powi(2);
+                // Prefer the spot itself; otherwise the nearest covered cell.
+                let inside = (px - x).abs() <= self.size[0] / GRID as f32 * 0.5 && (pz - z).abs() <= self.size[2] / GRID as f32 * 0.5;
+                if inside {
+                    return Vec3::new(x, h, z);
+                }
+                if d < best.0 {
+                    best = (d, Vec3::new(px, h, pz));
+                }
+            }
+        }
+        best.1
+    }
+
+    /// The stern at normalised z: (x, height), from the nearest slice that has geometry.
+    pub fn stern(&self, z: f32) -> Option<[f32; 2]> {
+        let k = (((z / self.size[2] + 0.5) * GRID as f32).floor() as i32).clamp(0, GRID as i32 - 1);
+        (0..GRID as i32).flat_map(|d| [k - d, k + d]).filter(|i| (0..GRID as i32).contains(i)).find_map(|i| self.rear[i as usize])
+    }
+}
+
+pub fn shape(hull: &str) -> Option<&'static Shape> {
+    static SHAPES: OnceLock<HashMap<String, Shape>> = OnceLock::new();
+    SHAPES
+        .get_or_init(|| {
+            let mut out: HashMap<String, Shape> = manifest()
+                .iter()
+                .filter(|(_, m)| m.top.len() == GRID * GRID)
+                .map(|(k, m)| (k.clone(), Shape { size: m.size, top: m.top.clone(), rear: m.rear.clone() }))
+                .collect();
+            for h in &crate::data::data().hulls {
+                if let Some(s) = crate::shipgen::shape(&h.id) {
+                    out.insert(h.id.clone(), s);
+                }
+            }
+            out
+        })
+        .get(hull)
+}
+
+/// Where a module sits on the hull, in the ship frame: on the model's top surface (snapped
+/// onto the hull if its mount falls beside the model), or on the line-art hull's deck.
+pub fn mount_position(hull: &HullDef, slot: &crate::data::Slot) -> Vec3 {
+    match shape(&hull.id).zip(ship_transform(hull)) {
+        Some((sh, t)) => {
+            let s = t.scale.x;
+            let p = sh.on_top((slot.x - t.translation.x) / s, (slot.y - t.translation.z) / s);
+            Vec3::new(t.translation.x + p.x * s, p.y * s, t.translation.z + p.z * s)
+        }
+        None => Vec3::new(slot.x, (hull.radius * 0.2).max(2.5) * 0.5, slot.y),
+    }
+}
+
+/// Engine exhaust points (ship frame) and sizes: the hull's engines, moved onto the model's
+/// stern.
+pub fn engine_positions(hull: &HullDef) -> Vec<(Vec3, f32)> {
+    match shape(&hull.id).zip(ship_transform(hull)) {
+        Some((sh, t)) => {
+            let s = t.scale.x;
+            hull.engines
+                .iter()
+                .filter_map(|en| {
+                    let z = (en.y - t.translation.z) / s;
+                    sh.stern(z).map(|[x, y]| (Vec3::new(t.translation.x + x * s, y * s, en.y), en.size))
+                })
+                .collect()
+        }
+        None => hull.engines.iter().map(|en| (Vec3::new(en.x, 0.0, en.y), en.size)).collect(),
+    }
 }
 
 pub fn manifest() -> &'static HashMap<String, ModelInfo> {
@@ -107,7 +219,12 @@ pub fn fit_shield(hull: &mut HullDef) {
     sh.y = t.translation.z;
     sh.rx = sh.rx.max(half.x * k);
     sh.ry = sh.ry.max(half.z * k);
-    sh.height = (half.y * k * 1.15).max(sh.rx.min(sh.ry) * 0.35);
+    sh.height = half.y * k * 1.15;
+    // Round it out: shields are close to spheres, not flat discs.
+    let mean = (sh.rx + sh.ry + sh.height) / 3.0;
+    sh.rx = sh.rx.max(mean * 0.85);
+    sh.ry = sh.ry.max(mean * 0.85);
+    sh.height = sh.height.max(mean * 0.8);
 }
 
 /// Procedural plating for models that come without textures (see shaders/hull.wgsl).
@@ -118,13 +235,12 @@ pub struct Plating(pub crate::fx::HullParams);
 
 pub fn hull_plating(hull: &HullDef) -> Plating {
     let c = rgb(&hull.color);
-    // Ancient and Asgard ships share the smooth, large-panel finish.
-    let ancient = hull.faction == "Ancient" || hull.faction == "Asgard";
+    let ancient = hull.faction == "Ancient";
     // Plates of a few metres whatever the ship's size, bigger on capital ships.
     let plate = (hull.radius * 0.07).clamp(1.4, 9.0);
     let (base, accent, metallic, roughness) = if hull.id == "asgard" {
-        // Asgard: smooth light grey, a slightly darker arrowhead.
-        ([0.6, 0.62, 0.66], [0.47, 0.49, 0.53], 0.7, 0.35)
+        // Asgard: dark grey plating, lighter grey pillars and wall at the stern.
+        ([0.33, 0.34, 0.37], [0.6, 0.62, 0.65], 0.65, 0.5)
     } else if hull.id == "aurora" {
         // Aurora-class: light brown hull, dark brown bow and stern.
         ([0.6, 0.5, 0.38], [0.33, 0.24, 0.17], 0.6, 0.45)
@@ -138,7 +254,7 @@ pub fn hull_plating(hull: &HullDef) -> Plating {
     Plating(crate::fx::HullParams {
         base: Vec4::new(base[0], base[1], base[2], roughness),
         accent: Vec4::new(accent[0], accent[1], accent[2], metallic),
-        lights: if ancient { Vec4::new(0.55, 0.8, 1.0, windows) } else { Vec4::new(1.0, 0.82, 0.55, windows) },
+        lights: if ancient || hull.faction == "Asgard" { Vec4::new(0.55, 0.8, 1.0, windows) } else { Vec4::new(1.0, 0.82, 0.55, windows) },
         shape: Vec4::new(plate, if ancient { 1.0 } else { 0.0 }, 0.6, seed as f32),
     })
 }
