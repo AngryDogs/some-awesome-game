@@ -111,6 +111,7 @@ fn main() {
                     visuals::sync_ships,
                     visuals::update_ship_fx,
                     visuals::sync_particles,
+                    visuals::sync_tracers,
                     visuals::update_flash_lights,
                     visuals::draw_lines,
                     visuals::update_gate_visuals,
@@ -238,10 +239,11 @@ fn flight_input(
     // Q / E: throttle up / down. The ship then moves along its own axes: forward at the set
     // speed, up/down (R/F) and sideways (Z/C).
     c.throttle = axis(&[KeyCode::KeyQ], &[KeyCode::KeyE]);
-    // W / S: thrust and reverse while held (Q / E set a speed that holds).
-    c.thrust = axis(&[KeyCode::KeyW], &[KeyCode::KeyS]) + test.thrust;
+    // Q / E set the speed. W / S (and the up / down arrows) pitch like a flight stick:
+    // W pushes the nose down, S pulls it up.
+    c.thrust = test.thrust;
     c.yaw = axis(&[KeyCode::KeyD], &[KeyCode::KeyA]);
-    c.pitch = axis(&[KeyCode::ArrowUp], &[KeyCode::ArrowDown]);
+    c.pitch = axis(&[KeyCode::KeyS, KeyCode::ArrowDown], &[KeyCode::KeyW, KeyCode::ArrowUp]);
     c.roll = axis(&[KeyCode::ArrowRight], &[KeyCode::ArrowLeft]);
     c.strafe = axis(&[KeyCode::KeyC], &[KeyCode::KeyZ]);
     c.lift = axis(&[KeyCode::KeyR, KeyCode::Space], &[KeyCode::KeyF, KeyCode::ControlLeft]);

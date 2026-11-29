@@ -86,53 +86,61 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         c = vec3<f32>(0.04, 0.16, 0.55) + vec3<f32>(0.2, 0.5, 1.0) * ripple * 0.6 + vec3<f32>(0.6, 0.85, 1.0) * fil;
         c += vec3<f32>(0.8, 0.9, 1.0) * pow(z, 8.0) * 3.0;
     } else {
-        // Hyperspace window, as on screen: a white-hot core in a soft teal-blue halo, with
-        // fine wispy filaments shooting out in all directions, flickering and creeping outward.
+        // Hyperspace window, after the show: a glaring cream-white core in a pale green-white
+        // glow, with soft smoky tendrils curling out from it and thin lightning crackling
+        // through them. Once the ship is through, the core collapses into a turbulent ring
+        // of pale green smoke round a dark hole, which spreads out and thins away.
+        // mode.x - 2 is how far into that ring stage it is (0..1).
         let q = (in.uv - 0.5) * 2.0;
         let r = length(q);
         let open = travel.mode.w;
+        let ring_k = clamp(mode - 2.0, 0.0, 1.0);
         let ang = atan2(q.y, q.x) / 6.2831853 + 0.5;
-        // Filaments: thin bright lines in angle that wander as they extend outward.
-        let wander = fbm(vec2<f32>(ang * 9.0, r * 2.5 - t * 0.35)) * 0.08;
-        let fine = noise_wrap(vec2<f32>((ang + wander) * 320.0, r * 3.5 - t * 1.2), 320.0);
-        let coarse = noise_wrap(vec2<f32>((ang + wander * 1.6) * 48.0, r * 1.5 - t * 0.6), 48.0);
-        let filaments = pow(fine, 14.0) * 2.6 + pow(coarse, 7.0) * 1.2;
         let reach = 0.25 + open * 0.75;
-        let fil_fade = exp(-r / (0.32 * reach)) * smoothstep(0.03, 0.12, r);
-        // Wispy cloud around the core.
-        let wisps = fbm(q * 4.0 + vec2<f32>(t * 0.15, -t * 0.1));
-        let halo = exp(-r * r / (0.18 * reach * reach)) * (0.55 + wisps * 0.7);
-        let core = exp(-r * r / (0.012 * (0.4 + open * 0.6)));
-        let teal = vec3<f32>(0.32, 0.72, 0.85);
-        let white = vec3<f32>(0.92, 0.97, 1.0);
-        // Lightning: many thin, jagged bolts crackling out from the core, some forking,
-        // each lasting a few frames before it jumps somewhere else.
+        let cream = vec3<f32>(1.0, 0.98, 0.9);
+        let pale = vec3<f32>(0.72, 0.85, 0.66);
+        let green = vec3<f32>(0.45, 0.62, 0.4);
+        // Smoky tendrils: domain-warped noise stretched outward, curling as they go.
+        let warp = vec2<f32>(fbm(q * 3.0 + vec2<f32>(t * 0.12, 0.0)), fbm(q * 3.0 + vec2<f32>(5.2, -t * 0.1))) - 0.5;
+        let qa = ang + warp.x * 0.12 * r;
+        let tendril_a = noise_wrap(vec2<f32>(qa * 46.0, r * 2.2 - t * 0.5 + warp.y * 1.5), 46.0);
+        let tendril_b = noise_wrap(vec2<f32>((qa + 0.31) * 90.0, r * 4.0 - t * 0.8), 90.0);
+        let tendrils = (pow(tendril_a, 5.0) * 1.3 + pow(tendril_b, 9.0) * 0.9) * exp(-r / (0.3 * reach)) * smoothstep(0.02, 0.1, r);
+        // Fine filaments, a glow and the core.
+        let fine = noise_wrap(vec2<f32>((qa + warp.y * 0.05) * 320.0, r * 3.5 - t * 1.2), 320.0);
+        let filaments = pow(fine, 14.0) * 2.0 * exp(-r / (0.28 * reach)) * smoothstep(0.03, 0.12, r);
+        let wisps = fbm(q * 4.0 + warp * 2.0 + vec2<f32>(t * 0.15, -t * 0.1));
+        let halo = exp(-r * r / (0.2 * reach * reach)) * (0.5 + wisps * 0.8);
+        let core = exp(-r * r / (0.016 * (0.4 + open * 0.6)));
+        // Lightning: many thin, jagged, forking bolts, each lasting a few frames.
         var bolts = 0.0;
-        let frame = floor(globals.time * 11.0);
-        for (var k = 0; k < 14; k++) {
+        let frame = floor(globals.time * 12.0);
+        for (var k = 0; k < 22; k++) {
             let kf = f32(k) + travel.mode.z * 7.0;
             let seed = vec2<f32>(kf * 3.17, frame + kf * 1.3);
             let a0 = hash(seed);
-            let reach_k = 0.3 + 0.65 * hash(seed + 5.0);
-            // Jagged at two scales: the angle wanders more the further out it goes.
-            let jag = (fbm(vec2<f32>(r * 11.0 + kf * 4.0, frame * 0.7)) - 0.5) * 0.18 + (noise(vec2<f32>(r * 55.0, kf + frame)) - 0.5) * 0.035;
+            let reach_k = 0.3 + 0.7 * hash(seed + 5.0);
+            let jag = (fbm(vec2<f32>(r * 11.0 + kf * 4.0, frame * 0.7)) - 0.5) * 0.18 + (noise(vec2<f32>(r * 60.0, kf + frame)) - 0.5) * 0.035;
             let d = abs(fract(ang - a0 - jag * r + 0.5) - 0.5) * 6.2831853 * r;
-            let width = 0.0018 + 0.0035 * (1.0 - r);
-            let on = step(0.3, hash(seed + 11.0)) * (1.0 - smoothstep(reach_k * reach * 0.7, reach_k * reach, r)) * smoothstep(0.03, 0.08, r);
-            bolts += exp(-d * d / (width * width)) * on;
-            // A fork branching off part-way out.
-            let fork_at = 0.25 + 0.3 * hash(seed + 17.0);
+            let width = 0.0015 + 0.003 * (1.0 - r);
+            let on = step(0.25, hash(seed + 11.0)) * (1.0 - smoothstep(reach_k * reach * 0.7, reach_k * reach, r)) * smoothstep(0.03, 0.08, r);
+            bolts += (exp(-d * d / (width * width)) + 0.2 * exp(-d * d / (width * width * 12.0))) * on;
+            let fork_at = 0.2 + 0.35 * hash(seed + 17.0);
             let fa = a0 + jag * r + (hash(seed + 23.0) - 0.5) * 0.08 * (r - fork_at) / max(r, 0.01);
             let fd = abs(fract(ang - fa + 0.5) - 0.5) * 6.2831853 * r;
-            let fork_on = on * step(fork_at, r) * step(0.5, hash(seed + 29.0)) * (1.0 - smoothstep(fork_at + 0.15, fork_at + 0.3, r));
+            let fork_on = on * step(fork_at, r) * step(0.4, hash(seed + 29.0)) * (1.0 - smoothstep(fork_at + 0.15, fork_at + 0.32, r));
             bolts += exp(-fd * fd / (width * width * 0.6)) * fork_on * 0.8;
         }
-        // A slowly turning swirl of fine bright threads round the core, and sparkles.
-        let swirl = noise_wrap(vec2<f32>((ang + r * 0.6 - t * 0.05) * 240.0, r * 6.0), 240.0);
-        let threads = pow(swirl, 14.0) * exp(-r / (0.25 * reach)) * smoothstep(0.02, 0.08, r) * 1.6;
-        let sparkle = step(0.985, hash(floor(q * 180.0) + frame)) * exp(-r * 3.0) * 2.0;
-        c = teal * halo * 0.9 + white * filaments * fil_fade * 1.4 + white * core * 6.0 + vec3<f32>(0.85, 0.95, 1.0) * bolts * 5.0 + teal * bolts * 1.5 + white * threads + white * sparkle;
-        c *= (1.0 - smoothstep(0.7, 1.0, r)) * smoothstep(0.0, 0.05, open);
+        let sparkle = step(0.985, hash(floor(q * 180.0) + frame)) * exp(-r * 3.0) * 1.5;
+        let burst = pale * halo * 0.9 + pale * tendrils * 1.4 + cream * filaments + cream * core * 6.0 + vec3<f32>(0.92, 0.97, 1.0) * bolts * 4.5 + cream * sparkle;
+        // The ring of smoke round a dark hole, spreading as it thins.
+        let ring_r = 0.38 + ring_k * 0.22;
+        let smoke = fbm(q * 3.5 + warp * 3.0 + vec2<f32>(t * 0.2, 0.0)) * 0.6 + fbm(q * 9.0 - warp * 2.0) * 0.4;
+        let band = exp(-pow((r - ring_r - (smoke - 0.5) * 0.25) / (0.14 + ring_k * 0.08), 2.0));
+        let wisp = smoothstep(0.35, 0.8, smoke);
+        let ring = (pale * 0.7 + green * 0.6) * band * (0.4 + wisp * 1.1) * (1.0 - ring_k * 0.85);
+        c = mix(burst, ring + burst * 0.15, smoothstep(0.0, 0.35, ring_k));
+        c *= (1.0 - smoothstep(0.78, 1.0, r)) * smoothstep(0.0, 0.05, open);
     }
     // Additive: Bevy blends "add" as premultiplied alpha, so alpha must be 0.
     return vec4<f32>(c * intensity, 0.0);

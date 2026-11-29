@@ -2739,7 +2739,7 @@ impl Sim {
     fn update_transition(&mut self, dt: f32, sounds: &mut Sounds) {
         if let Some(w) = self.exit_window.as_mut() {
             w.3 += dt;
-            if w.3 > 2.2 {
+            if w.3 > 3.4 {
                 self.exit_window = None;
             }
         }
@@ -2772,10 +2772,15 @@ impl Sim {
                     }
                     p.thrust_level = if t > HYPER_ARC_START { 1.0 } else { 0.3 };
                     if done || p.pos.distance(window) < p.radius() * 0.5 + 20.0 {
+                        // Through: the ship is gone, the window collapses into a ring of
+                        // smoke for a moment, then hyperspace.
                         p.hidden = true;
                         p.vel = Vec3::ZERO;
-                        self.transition = Some(Transition::Hyper { t: 0.0, phase: 1, target, duration, distance, window, from });
-                        return;
+                        p.pos = window;
+                        if t > HYPER_ARC_START + HYPER_ARC_TIME + HYPER_RING_TIME {
+                            self.transition = Some(Transition::Hyper { t: 0.0, phase: 1, target, duration, distance, window, from });
+                            return;
+                        }
                     }
                     self.transition = Some(Transition::Hyper { t, phase, target, duration, distance, window, from });
                 } else if t >= duration {
@@ -2873,6 +2878,8 @@ pub fn segment_sphere(a: Vec3, b: Vec3, c: Vec3, r: f32) -> Option<f32> {
 /// When the ship starts its run into the hyperspace window, and how long the run takes.
 pub const HYPER_ARC_START: f32 = 1.4;
 pub const HYPER_ARC_TIME: f32 = 6.0;
+/// How long the window lingers as a ring of smoke after the ship has gone through.
+pub const HYPER_RING_TIME: f32 = 1.1;
 
 /// The ship's path into a hyperspace window: it sets off along its heading (no sudden
 /// turn), swings out in a wide, smooth curve and comes back round into the window.
@@ -2889,9 +2896,9 @@ pub fn hyper_path(from: Vec3, window: Vec3, t: f32) -> (Vec3, Vec3, f32, f32, bo
     let p1 = from + fwd * len * 0.3;
     let p2 = window - fwd * len * 0.3 - side * len * 0.32 + up * len * 0.06;
     let s = ((t - HYPER_ARC_START) / HYPER_ARC_TIME).clamp(0.0, 1.0);
-    // Eases in: a slow start, fastest at the end.
-    let e = s * s * (1.6 - 0.6 * s);
-    let de = (2.0 * s * 1.6 - 1.8 * s * s) / HYPER_ARC_TIME;
+    // A steady cruise towards the window, then a sudden rush into it at the end.
+    let e = 0.62 * s * s + 0.38 * s.powi(7);
+    let de = (1.24 * s + 2.66 * s.powi(6)) / HYPER_ARC_TIME;
     let u = 1.0 - e;
     let pos = from * u * u * u + p1 * 3.0 * u * u * e + p2 * 3.0 * u * e * e + window * e * e * e;
     let tangent = (p1 - from) * 3.0 * u * u + (p2 - p1) * 6.0 * u * e + (window - p2) * 3.0 * e * e;
@@ -3164,7 +3171,7 @@ mod tests {
         let (start, _, _, _, _) = hyper_path(from, window, 0.0);
         assert!(start.distance(from) < 1.0);
         // Halfway through the run it is well off the straight line.
-        let (mid, _, _, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME * 0.5);
+        let (mid, _, _, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME * 0.85);
         assert!(!done && mid.z.abs() > 100.0, "arcs out: {mid:?}");
         // Sets off straight ahead.
         let (_, first, _, _, _) = hyper_path(from, window, HYPER_ARC_START + 0.05);

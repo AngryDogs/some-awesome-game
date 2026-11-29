@@ -115,9 +115,8 @@ Stargate, or by hyperdrive on the bigger ships.
 | Mouse | Swing the camera around the ship; guns, turrets and missiles aim at the crosshair in the middle (the ship is flown with the keyboard) |
 | Left mouse | Fire guns |
 | Right mouse / Shift | Missiles and drones |
-| W / S | Thrust / reverse (the speed you reach holds when you let go) |
 | Q / E | Speed up / slow down (the ship holds the speed you set) |
-| Up / Down arrows | Nose up / down |
+| W / S (Up / Down arrows) | Nose down / up, like a flight stick |
 | A / D | Turn left / right |
 | Left / Right arrows | Roll |
 | R / F (Space / Ctrl) | Move up / down |

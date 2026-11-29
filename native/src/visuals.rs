@@ -36,6 +36,10 @@ const CHUNK_POOL: usize = 160;
 #[derive(Component)]
 pub struct SparkVis(pub usize);
 const SPARK_POOL: usize = 600;
+/// A bullet in flight: a glowing tracer streak.
+#[derive(Component)]
+pub struct TracerVis(pub usize);
+const TRACER_POOL: usize = 700;
 #[derive(Component)]
 pub struct ShieldVis(pub u64, pub Handle<crate::fx::ShieldMaterial>);
 /// An exhaust plume at a nozzle: the ship, the nozzle radius and the plume's material.
@@ -100,6 +104,8 @@ pub struct Art {
     ore_mats: HashMap<String, Handle<StandardMaterial>>,
     puff_cache: HashMap<(u8, u8, u8, u8, u8), Handle<crate::fx::PuffMaterial>>,
     spark_cache: HashMap<(u8, u8, u8, u8), Handle<StandardMaterial>>,
+    /// Tracer materials: the player's rounds, the enemy's, plasma bolts.
+    tracer_mats: [Handle<StandardMaterial>; 3],
     missile_mesh: Handle<Mesh>,
     missile_mat: Handle<StandardMaterial>,
     drone_mat: Handle<StandardMaterial>,
@@ -200,6 +206,7 @@ pub fn setup_art(
         ore_mats,
         puff_cache: HashMap::new(),
         spark_cache: HashMap::new(),
+        tracer_mats: [mats.add(glow_material([1.0, 0.82, 0.45], 14.0)), mats.add(glow_material([1.0, 0.42, 0.3], 14.0)), mats.add(glow_material([1.0, 0.62, 0.25], 16.0))],
         missile_mesh,
         missile_mat: mats.add(StandardMaterial { base_color: Color::srgb(0.75, 0.75, 0.78), metallic: 0.8, perceptual_roughness: 0.3, ..default() }),
         drone_mat: mats.add(glow_material([1.0, 0.7, 0.3], 8.0)),
@@ -287,6 +294,9 @@ pub fn setup_scene(
     let blank = puff_mats.add(crate::fx::PuffMaterial { params: crate::fx::PuffParams { color: Vec4::ZERO, mode: Vec4::ZERO } });
     for i in 0..PARTICLE_POOL {
         commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(blank.clone()), Transform::default(), Visibility::Hidden, ParticleVis(i)));
+    }
+    for i in 0..TRACER_POOL {
+        commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(art.tracer_mats[0].clone()), Transform::default(), Visibility::Hidden, TracerVis(i)));
     }
     for i in 0..SPARK_POOL {
         commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(art.debris_mat.clone()), Transform::default(), Visibility::Hidden, SparkVis(i)));
@@ -806,6 +816,30 @@ pub fn sync_particles(
     }
 }
 
+/// Bullets in flight as glowing tracer streaks: long and thin along their flight, bright
+/// enough for the bloom to give them a flare.
+pub fn sync_tracers(sim: Res<Sim>, art: Res<Art>, mut q: Query<(&TracerVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>)>) {
+    let live: Vec<&Bullet> = sim.bullets.iter().filter(|b| !b.dead).collect();
+    for (tv, mut t, mut vis, mut mat) in &mut q {
+        let Some(b) = live.get(tv.0) else {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            continue;
+        };
+        *vis = Visibility::Visible;
+        let speed = b.vel.length().max(1.0);
+        let dir = b.vel / speed;
+        let (length, width, which) = if b.kind == Kind::Plasma { (14.0, 3.2, 2) } else { ((speed * 0.025).clamp(8.0, 28.0), 0.9, if b.side == Side::Player { 0 } else { 1 }) };
+        t.translation = b.pos - dir * length * 0.5;
+        t.rotation = Quat::from_rotation_arc(Vec3::Z, dir);
+        t.scale = Vec3::new(width, width, length * 0.5);
+        if mat.0 != art.tracer_mats[which] {
+            mat.0 = art.tracer_mats[which].clone();
+        }
+    }
+}
+
 /// A few point lights that follow the newest flashes (impacts, explosions).
 #[derive(Component)]
 pub struct FlashLight(pub usize);
@@ -839,11 +873,8 @@ pub fn draw_lines(sim: Res<Sim>, mut gizmos: Gizmos) {
                 gizmos.line(b.pos - d * 16.0, b.pos + d * 4.0, hdr([1.0, 0.6, 0.2], 10.0));
                 gizmos.sphere(Isometry3d::from_translation(b.pos), 3.5, hdr([1.0, 0.8, 0.4], 12.0));
             }
-            _ => {
-                let tail = b.pos - b.vel * 0.02;
-                let color = if b.side == Side::Player { [1.0, 0.85, 0.5] } else { [1.0, 0.45, 0.35] };
-                gizmos.line(tail, b.pos, hdr(color, 6.0));
-            }
+            // Gun rounds are glowing tracer meshes (see sync_tracers).
+            _ => {}
         }
     }
     for s in &sim.ships {
@@ -991,14 +1022,33 @@ pub fn update_camera(
     // Hyperspace jump: cut to a camera off to the side, behind and above the ship, with the
     // window opening further ahead; it drifts slowly while the ship flies into the vortex.
     if let Some(Transition::Hyper { phase: 0, t: tw, window, from, .. }) = &sim.transition {
+        // Jumping in, as on screen: the camera holds just behind and beside the ship, the
+        // window ahead, and watches it cruise away and rush in.
         let d = *window - *from;
         let len = d.length().max(1.0);
         let fwd = d / len;
         let side = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
         let up = side.cross(fwd).normalize_or(Vec3::Y);
-        let pos = *from - fwd * len * (0.18 - tw * 0.012) + side * len * 0.34 + up * len * 0.13;
-        // Follow the ship, keeping the window in view.
-        let look = p.pos.lerp(*window, 0.45);
+        let r = p.radius() + 20.0;
+        let pos = *from - fwd * (r * 3.2 - tw * r * 0.15) + side * r * 2.2 + up * r * 1.1;
+        let target = if p.hidden { *window } else { p.pos };
+        let look = target.lerp(*window, 0.35);
+        t.translation = pos;
+        t.look_at(look, up);
+        rig.rot = t.rotation;
+        for mut s in &mut sky {
+            s.translation = t.translation;
+        }
+        return;
+    }
+    if let Some((at, toward, size, age)) = sim.exit_window.filter(|w| w.3 < 2.4 && sim.transition.is_none() && p.alive) {
+        // Arriving: the camera waits ahead of the exit window, looking back at it, and
+        // the ship bursts out of the ring and sweeps past.
+        let side = toward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+        let up = side.cross(toward).normalize_or(Vec3::Y);
+        let r = p.radius() + 20.0;
+        let pos = at + toward * (size * 1.6 + r * 4.0) + side * r * 1.8 + up * r * 0.9;
+        let look = p.pos.lerp(at, (0.6 - age * 0.3).max(0.0));
         t.translation = pos;
         t.look_at(look, up);
         rig.rot = t.rotation;
@@ -1068,8 +1118,10 @@ pub fn update_tunnel(
         // (position, facing toward the ship's path, size, how open, brightness)
         let state = if w.0 {
             sim.exit_window.map(|(at, toward, size, age)| {
-                let open = (age / 0.25).min(1.0) * (1.0 - ((age - 1.2) / 1.0).clamp(0.0, 1.0));
-                (at, -toward, size, open, 1.0 + (1.0 - age / 0.4).max(0.0) * 2.0)
+                // A burst as the ship bursts out, then the ring of smoke spreads and thins.
+                let open = (age / 0.25).min(1.0) * (1.0 - ((age - 2.4) / 1.0).clamp(0.0, 1.0));
+                let ring = ((age - 0.45) / 0.7).clamp(0.0, 1.0);
+                (at, -toward, size, open, 1.0 + (1.0 - age / 0.4).max(0.0) * 2.0, ring)
             })
         } else {
             match &sim.transition {
@@ -1078,14 +1130,16 @@ pub fn update_tunnel(
                     let size = player.radius() * 3.0 + 140.0;
                     let open = (tw / 1.6).min(1.0);
                     // Brighter and brighter as the ship closes in.
-                    let near = (tw - HYPER_ARC_START - HYPER_ARC_TIME * 0.6).max(0.0);
-                    Some((*at, toward, size, open * open * (3.0 - 2.0 * open), 1.3 + near * 1.6))
+                    let near = (tw - HYPER_ARC_START - HYPER_ARC_TIME * 0.6).min(HYPER_ARC_TIME * 0.4).max(0.0);
+                    // After the ship is through: the ring of smoke.
+                    let ring = ((tw - HYPER_ARC_START - HYPER_ARC_TIME) / HYPER_RING_TIME).clamp(0.0, 1.0);
+                    Some((*at, toward, size, open * open * (3.0 - 2.0 * open), 1.3 + near * 1.6, ring))
                 }
                 _ => None,
             }
         };
         match state {
-            Some((at, facing, size, open, bright)) if open > 0.01 => {
+            Some((at, facing, size, open, bright, ring)) if open > 0.01 => {
                 *vis = Visibility::Visible;
                 // A glowing burst, always turned to face the camera and much bigger than the
                 // ship, in three layers going back into the window for depth.
@@ -1093,12 +1147,12 @@ pub fn update_tunnel(
                 let to_cam = (cam.translation - at).normalize_or(Vec3::Z);
                 let layer = w.2 as f32;
                 let depth = size * 0.35 * layer;
-                let scale = size * 1.9 * (0.35 + 0.65 * open) * (1.0 - layer * 0.22);
+                let scale = size * 1.9 * (0.35 + 0.65 * open) * (1.0 - layer * 0.22) * (1.0 + ring * 0.6);
                 let roll = Quat::from_axis_angle(to_cam, layer * 1.9);
                 *t = Transform::from_translation(at - to_cam * depth).with_rotation(roll * Quat::from_rotation_arc(Vec3::Z, to_cam)).with_scale(Vec3::splat(scale));
                 if let Some(m) = mats.get_mut(&w.1) {
                     let rate = m.params.mode.z;
-                    m.params.mode = Vec4::new(crate::fx::TRAVEL_WINDOW, bright * (1.0 - layer * 0.25), rate, open);
+                    m.params.mode = Vec4::new(crate::fx::TRAVEL_WINDOW + ring, bright * (1.0 - layer * 0.25), rate, open);
                 }
             }
             _ => *vis = Visibility::Hidden,
