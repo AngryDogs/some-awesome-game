@@ -227,7 +227,7 @@ pub fn setup_scene(
         DirectionalLight { illuminance: 9000.0, shadows_enabled: false, ..default() },
         Transform::from_xyz(0.6, 0.8, 0.35).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.insert_resource(AmbientLight { color: Color::srgb(0.55, 0.62, 0.8), brightness: 260.0, affects_lightmapped_meshes: false });
+    commands.insert_resource(AmbientLight { color: Color::srgb(0.55, 0.62, 0.8), brightness: 130.0, affects_lightmapped_meshes: false });
 
     // Starfield: one mesh of thousands of tiny octahedra on a huge sphere, coloured by
     // star temperature, plus a faint band of the galaxy.

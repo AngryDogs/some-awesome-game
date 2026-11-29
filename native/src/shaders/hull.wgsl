@@ -204,14 +204,32 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
             out.glow = hull.lights.rgb * w * mix(6.0, 2.5, aurora);
         }
     } else {
-        // Asgard: smooth silver with long, flowing, faint panel lines.
-        let flow = p2 + vec2<f32>(0.0, sin(p2.x / (size * 6.0)) * size * 1.2);
-        let lines = plate(flow * vec2<f32>(0.4, 1.0), size * 3.0, seed);
-        let seams = line(lines.edge, seam_w * 0.6, aa) * 0.5;
-        out.color *= mix(0.85, 1.1, lines.id);
-        out.color = mix(out.color, hull.accent.rgb, smoothstep(0.55, 0.8, fbm3(q * 6.0 + seed)) * 0.35);
-        out.color = mix(out.color, out.color * 0.6, seams);
-        out.height = -seams;
+        // Asgard: one even dark charcoal, finely etched like hammered metal, with thin
+        // engraved lines flowing across it, faint large panels, and tiny white lights.
+        let lines = plate(p2, size * 5.0, seed);
+        let seams = line(lines.edge, seam_w * 1.2, aa) * 0.7;
+        out.color *= mix(0.94, 1.05, lines.id);
+        // Hammered, mottled finish (fades to its average far away).
+        let fine = keep(size * 0.06, aa);
+        let mottle = fbm3(vec3<f32>(p2 / (size * 0.5), seed));
+        let speck = noise3(vec3<f32>(p2 / (size * 0.12), seed + 3.0));
+        out.color *= mix(0.95, 0.62 + mottle * 0.6 + speck * 0.22, fine);
+        // Engraved lines that curve across the hull.
+        let warp = p2.y + (fbm3(vec3<f32>(p2 / (size * 6.0), seed + 7.0)) - 0.5) * size * 4.0;
+        let spacing = size * 0.55;
+        let engraved = line(abs(fract(warp / spacing) - 0.5) * spacing, seam_w * 1.1, aa) * step(0.35, fbm3(vec3<f32>(p2 / (size * 3.0), seed + 1.0)));
+        out.color = mix(out.color, out.color * 0.5, clamp(seams + engraved * 0.7, 0.0, 1.0));
+        out.height = -seams - engraved * 0.6 + (mottle - 0.5) * 0.3 * fine;
+        out.rough = clamp(out.rough + (mottle - 0.5) * 0.3, 0.2, 1.0);
+        // Tiny white lights scattered along some of the engraved lines.
+        if (hull.lights.a > 0.0) {
+            let cell = floor(p2 / (size * 1.1));
+            let lit = step(1.0 - hull.lights.a * 0.15, hash21(cell + seed));
+            let f = fract(p2 / (size * 1.1)) - 0.5;
+            let dot_ = line(length(f) * size * 1.1, size * 0.05, aa);
+            let near = keep(size * 0.03, aa);
+            out.glow = hull.lights.rgb * mix(lit * 0.02, lit * dot_, near) * 5.0;
+        }
     }
     return out;
 }
@@ -236,7 +254,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let color = px.color * wts.x + py.color * wts.y + pz.color * wts.z;
     let height = px.height * wts.x + py.height * wts.y + pz.height * wts.z;
     let rough = px.rough * wts.x + py.rough * wts.y + pz.rough * wts.z;
-    let glow = pz.glow * wts.z;
+    // Window rows (X-303, Aurora) are only on the sides; the Asgard's lights everywhere.
+    let glow = px.glow * wts.x + py.glow * wts.y + pz.glow * wts.z;
 
     // Grime and streaks running along the hull, a little lighter on top.
     let grime = fbm3(q * vec3<f32>(6.0, 10.0, 10.0) + seed);

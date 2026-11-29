@@ -270,8 +270,8 @@ pub fn hull_plating(hull: &HullDef) -> Plating {
         // Gunmetal with rust-brown plating, a few warm lights.
         "aurora" => (3.0, [0.25, 0.25, 0.26], [0.42, 0.24, 0.15], 0.6, 0.2, 5.5, 0.6, warm, 0.08),
         // Smooth silver.
-        // Asgard: dark gunmetal in a fine grid of plates, small blue lights.
-        "asgard" => (2.0, [0.3, 0.32, 0.36], [0.4, 0.42, 0.47], 0.45, 0.35, 3.5, 0.5, [0.5, 0.75, 1.0], 0.12),
+        // Asgard: even dark charcoal, finely etched, tiny white lights; lighter grey pillars.
+        "asgard" => (4.0, [0.1, 0.105, 0.115], [0.21, 0.215, 0.225], 0.75, 0.15, 6.0, 0.6, [0.85, 0.93, 1.0], 0.5),
         _ => {
             let c = rgb(&hull.color);
             let ancient = hull.faction == "Ancient";
