@@ -5,6 +5,7 @@
 mod data;
 mod fx;
 mod hud;
+mod icons;
 mod meshes;
 mod mips;
 mod models;
@@ -91,7 +92,7 @@ fn main() {
         .init_resource::<ui::Yard>()
         .init_resource::<shipyard::Turntable>()
         .add_systems(PreStartup, (sound::setup_sounds, visuals::setup_art, models::load_models))
-        .add_systems(Startup, (visuals::setup_scene, configure_gizmos))
+        .add_systems(Startup, (visuals::setup_scene, configure_gizmos, icons::setup))
         .add_systems(OnEnter(Screen::Menu), (ui::spawn_menu, show_cursor))
         .add_systems(OnExit(Screen::Menu), ui::despawn::<ui::MenuRoot>)
         .add_systems(OnEnter(Screen::Flight), (start_flight, hud::spawn_hud))

@@ -33,6 +33,10 @@ pub struct Scrolls;
 #[derive(Resource, Default)]
 pub struct Turntable {
     pub angle: f32,
+    /// Tilt towards or away from the camera, set by dragging up and down.
+    pub tilt: f32,
+    /// Seconds since the ship was last dragged (it turns by itself again after a while).
+    pub idle: f32,
     pub zoom: f32,
     /// Where the mouse wheel wants the zoom; `zoom` glides toward it.
     pub zoom_target: f32,
@@ -102,6 +106,7 @@ pub fn rebuild(
     old: Query<Entity, Or<(With<Showroom>, With<YardRoot>)>>,
     mut sp: ShipSpawner,
     table: Res<Turntable>,
+    icons: Res<crate::icons::ModuleIcons>,
 ) {
     if !yard.dirty {
         return;
@@ -269,7 +274,7 @@ pub fn rebuild(
                 layer
                     .spawn((
                         Button,
-                        Node { position_type: PositionType::Absolute, width: Val::Px(26.0), height: Val::Px(26.0), border: UiRect::all(Val::Px(if selected { 3.0 } else { 2.0 })), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+                        Node { position_type: PositionType::Absolute, width: Val::Px(34.0), height: Val::Px(34.0), border: UiRect::all(Val::Px(if selected { 3.0 } else { 2.0 })), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
                         BorderColor(ring),
                         BorderRadius::all(Val::Percent(50.0)),
                         BackgroundColor(if fit.is_some() { Color::srgba(color[0] * 0.3, color[1] * 0.3, color[2] * 0.3, 0.55) } else { Color::srgba(0.0, 0.0, 0.0, 0.35) }),
@@ -277,7 +282,16 @@ pub fn rebuild(
                         Act(Action::SelectSlot(slot.id.clone())),
                     ))
                     .with_children(|m| {
-                        label(m, if fit.is_some() { "" } else { "+" }, 15.0, Color::WHITE);
+                        // The fitted module's icon, in its colour; "+" for an empty mount.
+                        match fit.and_then(|f| icons.get(&f.kind)) {
+                            Some(icon) => {
+                                m.spawn((
+                                    ImageNode { image: icon, color: Color::srgb(color[0], color[1], color[2]), ..default() },
+                                    Node { width: Val::Px(22.0), height: Val::Px(22.0), ..default() },
+                                ));
+                            }
+                            None => label(m, "+", 15.0, Color::WHITE),
+                        }
                     });
             }
             if let Some(fit) = yard.slot.as_ref().and_then(|s| fits.get(s)) {
@@ -371,6 +385,9 @@ pub fn turntable(
     yard: Res<Yard>,
     profile: Res<Profile>,
     scroll: Res<AccumulatedMouseScroll>,
+    motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    hovered: Query<&Interaction>,
     panels: Query<&RelativeCursorPosition, With<Scrolls>>,
     mut table: ResMut<Turntable>,
     mut ship: Query<&mut Transform, (With<Showroom>, Without<MainCamera>)>,
@@ -382,11 +399,20 @@ pub fn turntable(
     }
     let k = 1.0 - (-time.delta_secs().min(0.05) * 4.0).exp();
     table.zoom += (table.zoom_target - table.zoom) * k;
-    if yard.slot.is_none() && yard.armed.is_none() {
+    // Drag with the left mouse button (away from the panels and buttons) to turn the ship
+    // round and tilt it.
+    let on_button = hovered.iter().any(|i| *i != Interaction::None);
+    table.idle += time.delta_secs();
+    if buttons.pressed(MouseButton::Left) && !over_panel && !on_button && motion.delta != Vec2::ZERO {
+        table.angle += motion.delta.x * 0.008;
+        table.tilt = (table.tilt + motion.delta.y * 0.006).clamp(-0.9, 0.9);
+        table.idle = 0.0;
+    }
+    if yard.slot.is_none() && yard.armed.is_none() && table.idle > 4.0 {
         table.angle += time.delta_secs() * 0.12;
     }
     if let Ok(mut t) = ship.single_mut() {
-        t.rotation = Quat::from_rotation_y(table.angle);
+        t.rotation = Quat::from_rotation_x(table.tilt) * Quat::from_rotation_y(table.angle);
     }
     let hull = data().hull(&profile.hull);
     let r = hull.radius.max(20.0);
@@ -415,8 +441,8 @@ pub fn place_markers(
         let Some(slot) = hull.slots.iter().find(|s| s.id == m.0) else { continue };
         let world = ship_t.transform_point(crate::models::mount_position(hull, slot) + Vec3::Y * hull.module_scale * 1.5);
         if let Ok(p) = cam.world_to_viewport(cam_t, world) {
-            node.left = Val::Px(p.x - 13.0);
-            node.top = Val::Px(p.y - 13.0);
+            node.left = Val::Px(p.x - 17.0);
+            node.top = Val::Px(p.y - 17.0);
             if yard.slot.as_deref() == Some(m.0.as_str()) {
                 selected_at = Some(p);
             }
