@@ -519,3 +519,76 @@ pub fn chevron() -> Mesh {
     b.build()
 }
 
+
+// ------------------------------------------------------------ cut asteroids, ore pickups
+
+/// An asteroid mesh with chunks cut out: each cut (direction, depth 0..1) slices the rock
+/// with a flat plane at that depth below its surface in that direction, as if a piece had
+/// broken off. Vertices on a cut face take its normal, so the break is sharp and flat.
+pub fn cut_rock(base: &Mesh, cuts: &[Vec4]) -> Mesh {
+    let mut pos: Vec<Vec3> = match base.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(bevy::render::mesh::VertexAttributeValues::Float32x3(v)) => v.iter().map(|p| Vec3::from(*p)).collect(),
+        _ => return base.clone(),
+    };
+    let mut faces: Vec<Option<Vec3>> = vec![None; pos.len()];
+    for c in cuts {
+        let n = c.truncate().normalize_or(Vec3::Y);
+        let reach = pos.iter().map(|p| p.dot(n)).fold(f32::MIN, f32::max);
+        let inner = pos.iter().map(|p| p.dot(n)).fold(f32::MAX, f32::min);
+        let h = reach - (reach - inner) * c.w;
+        for (i, p) in pos.iter_mut().enumerate() {
+            let d = p.dot(n);
+            if d > h {
+                *p -= n * (d - h);
+                faces[i] = Some(n);
+            }
+        }
+    }
+    let mut mesh = base.clone();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos.iter().map(|p| p.to_array()).collect::<Vec<_>>());
+    mesh.compute_smooth_normals();
+    if let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(normals)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) {
+        for (n, face) in normals.iter_mut().zip(&faces) {
+            if let Some(f) = face {
+                *n = f.to_array();
+            }
+        }
+    }
+    mesh
+}
+
+/// An ore pickup: a rough nugget of rock (first mesh) with a cluster of six-sided crystals
+/// growing out of it, pointed at their tips (second mesh). About 1 unit across.
+pub fn ore_nugget(index: usize) -> (Mesh, Mesh) {
+    let k = index as i64 + 77;
+    let rock = chunk_mesh(index + 11);
+    let mut crystals = MeshBuilder::default();
+    let w = [1.0; 4];
+    let count = 5 + (hash(k, 1, 3) * 4.0) as i64;
+    for i in 0..count {
+        // Grow mostly from one side, fanned out.
+        let dir = (Vec3::new(hash(i, k, 21) - 0.5, hash(i, k, 22) * 0.8 + 0.4, hash(i, k, 23) - 0.5)).normalize_or(Vec3::Y);
+        let base = dir * 0.25;
+        let length = 0.55 + hash(i, k, 24) * 0.7;
+        let radius = 0.09 + hash(i, k, 25) * 0.08;
+        let side = dir.any_orthonormal_vector();
+        let side2 = dir.cross(side);
+        let ring = |r: f32, at: Vec3| -> Vec<Vec3> {
+            (0..6).map(|j| {
+                let a = j as f32 / 6.0 * std::f32::consts::TAU;
+                at + (side * a.cos() + side2 * a.sin()) * r
+            }).collect()
+        };
+        let bottom = ring(radius, base);
+        let top = ring(radius * 0.9, base + dir * length);
+        let tip = base + dir * (length + radius * 1.8);
+        for j in 0..6 {
+            let n = (j + 1) % 6;
+            let out = ((bottom[j] + bottom[n]) * 0.5 - base).normalize_or(side);
+            crystals.tri(bottom[j], bottom[n], top[n], Some(out), w);
+            crystals.tri(bottom[j], top[n], top[j], Some(out), w);
+            crystals.tri(top[j], top[n], tip, Some(out + dir * 0.6), w);
+        }
+    }
+    (rock, crystals.build())
+}

@@ -366,11 +366,34 @@ pub struct Rock {
     pub flash: f32,
     pub grace: f32,
     pub dead: bool,
+    /// Chunks cut out of it by fire: direction (in the rock's own frame) and how deep
+    /// (0..1 of the way through). The rock keeps its size; the cuts change its shape.
+    pub cuts: Vec<Vec4>,
+    /// How much of the rock is left (1 whole; it breaks up when little remains).
+    pub left: f32,
 }
 
 impl Rock {
     pub fn mass(&self) -> f32 {
         self.radius * self.radius * self.radius * 0.05
+    }
+    /// The rock's orientation (it tumbles about `axis`).
+    pub fn rotation(&self) -> Quat {
+        Quat::from_axis_angle(self.axis, self.angle)
+    }
+    /// Cut a chunk out where it was struck (`dir` in world space), `amount` of its volume.
+    pub fn cut(&mut self, dir: Vec3, amount: f32) {
+        let local = (self.rotation().inverse() * dir).normalize_or(Vec3::Y);
+        let deeper = (amount * 3.5).clamp(0.015, 0.2);
+        let near = self.cuts.iter().position(|c| c.truncate().dot(local) > 0.93);
+        let nearest = self.cuts.iter().enumerate().max_by(|a, b| a.1.truncate().dot(local).total_cmp(&b.1.truncate().dot(local))).map(|(i, _)| i);
+        match (near, nearest) {
+            (Some(i), _) => self.cuts[i].w = (self.cuts[i].w + deeper).min(0.6),
+            (None, _) if self.cuts.len() < 12 => self.cuts.push(local.extend(0.04 + deeper)),
+            // Full: deepen the nearest.
+            (None, Some(i)) => self.cuts[i].w = (self.cuts[i].w + deeper).min(0.6),
+            _ => {}
+        }
     }
     pub fn dominant(&self) -> &str {
         self.composition.iter().filter(|(id, _)| id != "rock").max_by(|a, b| a.1.total_cmp(&b.1)).map(|c| c.0.as_str()).unwrap_or("rock")
@@ -463,6 +486,11 @@ pub struct Missile {
     pub trail: f32,
     pub mode: TargetMode,
     pub dead: bool,
+    /// Seconds left of the climb out of the launcher, before it turns for its target.
+    pub climb: f32,
+    /// Where it was aimed at launch (it turns towards this after the climb if it isn't
+    /// homing on a target).
+    pub aim_at: Vec3,
 }
 
 /// A particle effect request for the renderer.
@@ -784,7 +812,7 @@ impl Sim {
                 id, pos, vel: Vec3::new(rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5) * 16.0, radius,
                 variant: (rng.next() * crate::meshes::ROCK_VARIANTS as f32) as usize % crate::meshes::ROCK_VARIANTS,
                 composition, axis, angle: rng.next() * 6.0, spin: (rng.next() - 0.5) * 30.0 / (radius + 10.0), wear: 0.0,
-                ore_progress: 0.0, flash: 0.0, grace: 0.0, dead: false,
+                ore_progress: 0.0, flash: 0.0, grace: 0.0, dead: false, cuts: Vec::new(), left: 1.0,
             });
         }
         out
@@ -1036,8 +1064,13 @@ impl Sim {
             }
             let p = self.player();
             let forward_speed = p.vel.dot(p.forward());
-            let want = self.throttle * MAX_SPEED * 0.9;
-            controls.thrust = (controls.thrust + (want - forward_speed) / 25.0).clamp(-1.0, 1.0);
+            if controls.thrust != 0.0 {
+                // W / S fly by hand; the throttle follows, so letting go keeps the speed.
+                self.throttle = (forward_speed / (MAX_SPEED * 0.9)).clamp(-0.3, 1.0);
+            } else {
+                let want = self.throttle * MAX_SPEED * 0.9;
+                controls.thrust = ((want - forward_speed) / 25.0).clamp(-1.0, 1.0);
+            }
             if self.transition.is_some() {
                 controls.fire = false;
                 controls.missiles = false;
@@ -1524,12 +1557,26 @@ impl Sim {
             dir = Self::jitter(dir, 0.45);
         }
         let homing = if kind == Kind::Drone { 7.0 } else if let Some((_, h)) = s.stats.guidance { h } else if target.is_some() { 2.6 } else { 0.0 };
+        let aim_at = match (info, c.aim_point) {
+            (Some(i), _) => i.0,
+            (None, Some(a)) => a,
+            _ => p + s.forward() * 1500.0,
+        };
+        // Missiles climb out of their pods for a moment (straight up from the ship, a little
+        // spread), then turn over onto their target. Drones fly straight out.
+        let (climb, launch_dir, speed) = if kind == Kind::Drone {
+            (0.0, dir, 240.0)
+        } else {
+            let up = s.rot * Vec3::Y;
+            (0.9, Self::jitter((up * 0.9 + dir * 0.25).normalize_or(up), 0.12), 110.0)
+        };
         let id = self.next_id + 1;
         self.next_id += 1;
         let m = Missile {
-            id, kind, pos: p, vel: s.vel + dir * if kind == Kind::Drone { 240.0 } else { 140.0 }, dir,
+            id, kind, pos: p, vel: s.vel + launch_dir * speed, dir: launch_dir,
             damage: stat(&l.stats, "damage") * s.damage_scale, blast: stat(&l.stats, "blast"), target, homing, side: s.side,
-            life: if kind == Kind::Drone { 7.0 } else { 5.0 }, retarget: 0.0, trail: 0.0, mode: s.target_mode, dead: false,
+            life: if kind == Kind::Drone { 7.0 } else { 6.0 }, retarget: 0.0, trail: 0.0, mode: s.target_mode, dead: false,
+            climb, aim_at,
         };
         self.missiles.push(m);
         if kind == Kind::Drone {
@@ -1615,17 +1662,19 @@ impl Sim {
             r.ore_progress -= 1.0;
             spawned.push(r.pick_ore());
         }
-        // Wear the rock down; more material comes off big rocks per hit.
-        let volume = r.radius.powi(3) - damage * (80.0 + r.radius * r.radius * 0.3);
+        // Fire cuts chunks out of the rock where it strikes (it keeps its size; its shape
+        // changes); it breaks up when little is left, big ones split.
+        let removed = damage * (80.0 + r.radius * r.radius * 0.3) / r.radius.powi(3);
+        r.left -= removed;
         r.wear += damage;
+        r.cut(point - rpos, removed);
         let mut destroyed = false;
         let mut split = false;
-        if volume <= 7.0f32.powi(3) {
+        if r.left <= 0.3 || r.radius < 9.0 {
             r.dead = true;
             destroyed = true;
         } else {
-            r.radius = volume.cbrt();
-            split = r.radius > 28.0 && r.wear > r.radius * 2.5;
+            split = r.radius > 28.0 && r.left < 0.55 && rand::random::<f32>() < 0.04;
         }
         let mut rng = rand::thread_rng();
         for material in spawned {
@@ -1660,7 +1709,7 @@ impl Sim {
             self.rocks.push(Rock {
                 id, pos: rock.pos + offset, vel: rock.vel + offset / r * speed, radius: r, variant: (rock.variant + k + 1) % crate::meshes::ROCK_VARIANTS,
                 composition: rock.composition.clone(), axis: rock.axis, angle: rock.angle, spin: rock.spin * 1.4, wear: 0.0, ore_progress: 0.0,
-                flash: 0.0, grace: 0.6, dead: false,
+                flash: 0.0, grace: 0.6, dead: false, cuts: Vec::new(), left: 1.0,
             });
         }
         self.dust(rock.pos, Vec3::ZERO, 22, 14.0, [0.59, 0.55, 0.51]);
@@ -1908,9 +1957,23 @@ impl Sim {
             }
             let info = self.missiles[mi].target.and_then(|t| self.target_info(t));
             let (accel, max) = if kind == Kind::Drone { (950.0, 820.0) } else { (560.0, 680.0) };
+            let mut climbing = false;
             {
                 let m = &mut self.missiles[mi];
-                if m.homing > 0.0 {
+                if m.climb > 0.0 {
+                    // Climbing out: no steering yet, a gentler burn.
+                    m.climb -= dt;
+                    climbing = true;
+                } else if m.homing <= 0.0 {
+                    // Unguided: turn over onto where it was aimed, then fly straight.
+                    let want = (m.aim_at - m.pos).normalize_or(m.dir);
+                    let angle = m.dir.angle_between(want);
+                    if angle > 0.02 && m.life > 0.5 {
+                        let axis = m.dir.cross(want).normalize_or(Vec3::Y);
+                        m.dir = (Quat::from_axis_angle(axis, angle.min(3.5 * dt)) * m.dir).normalize();
+                    }
+                }
+                if !climbing && m.homing > 0.0 {
                     if let Some((tp, _, _)) = info {
                         let want = (tp - m.pos).normalize_or(m.dir);
                         let d = tp.distance(m.pos);
@@ -1922,8 +1985,8 @@ impl Sim {
                         }
                     }
                 }
-                m.vel += m.dir * accel * dt;
-                if m.homing > 0.0 {
+                m.vel += m.dir * accel * if climbing { 0.45 } else { 1.0 } * dt;
+                if m.homing > 0.0 && !climbing {
                     let forward = m.vel.dot(m.dir);
                     let k = (m.homing * 0.8 * dt).min(1.0);
                     m.vel += (m.dir * forward - m.vel) * k;
@@ -3083,5 +3146,42 @@ mod tests {
         assert!(late > early * 3.0, "speeds up: {early} -> {late}");
         let (end, dir, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME);
         assert!(done && end.distance(window) < 1.0 && dir.x > 0.5);
+    }
+
+    #[test]
+    fn gunfire_cuts_chunks_out_of_asteroids() {
+        let profile = Profile::default();
+        let mut sim = Sim::new(&profile);
+        let mut sounds = Sounds::default();
+        sim.rocks.clear();
+        let mut rock = sim.sector_rocks(0, 0, 0).into_iter().next().unwrap_or_else(|| {
+            let mut far = Sim::new(&profile);
+            far.update_field(far.belts[0].centre());
+            far.rocks[0].clone()
+        });
+        rock.radius = 60.0;
+        rock.pos = Vec3::new(9000.0, 0.0, 0.0);
+        sim.rocks.push(rock);
+        let r0 = sim.rocks[0].radius;
+        for k in 0..40 {
+            if sim.rocks[0].dead {
+                break;
+            }
+            let p = sim.rocks[0].pos + Vec3::new(-r0, (k % 3) as f32 * 5.0, 0.0);
+            sim.hit_rock(0, 2.0, p, Vec3::X, Kind::Bullet, &mut sounds);
+        }
+        let r = &sim.rocks[0];
+        assert_eq!(r.radius, r0, "keeps its size");
+        assert!(!r.cuts.is_empty() && r.cuts.iter().any(|c| c.w > 0.1), "chunks cut out: {:?}", r.cuts);
+        assert!(r.left < 1.0);
+        // Keep firing: it breaks up in the end.
+        for _ in 0..4000 {
+            if sim.rocks[0].dead {
+                break;
+            }
+            let p = sim.rocks[0].pos - Vec3::X * r0;
+            sim.hit_rock(0, 2.0, p, Vec3::X, Kind::Bullet, &mut sounds);
+        }
+        assert!(sim.rocks[0].dead);
     }
 }

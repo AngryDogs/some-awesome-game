@@ -32,6 +32,10 @@ pub struct ParticleVis(pub usize);
 #[derive(Component)]
 pub struct ChunkVis(pub usize);
 const CHUNK_POOL: usize = 160;
+/// A small, hot spark (gun impacts and the like), drawn as before as a solid glowing streak.
+#[derive(Component)]
+pub struct SparkVis(pub usize);
+const SPARK_POOL: usize = 600;
 #[derive(Component)]
 pub struct ShieldVis(pub u64, pub Handle<crate::fx::ShieldMaterial>);
 /// An exhaust plume at a nozzle: the ship, the nozzle radius and the plume's material.
@@ -91,17 +95,16 @@ pub struct Art {
     pub sphere: Handle<Mesh>,
     /// A smooth, finely divided sphere for shields.
     pub shield_sphere: Handle<Mesh>,
-    ore_mesh: Handle<Mesh>,
+    /// Ore pickups: rock nuggets with crystals (mesh pairs), and each ore's crystal material.
+    ore_nuggets: Vec<(Handle<Mesh>, Handle<Mesh>)>,
     ore_mats: HashMap<String, Handle<StandardMaterial>>,
     puff_cache: HashMap<(u8, u8, u8, u8, u8), Handle<crate::fx::PuffMaterial>>,
+    spark_cache: HashMap<(u8, u8, u8, u8), Handle<StandardMaterial>>,
     missile_mesh: Handle<Mesh>,
     missile_mat: Handle<StandardMaterial>,
     drone_mat: Handle<StandardMaterial>,
     engine_glow: Handle<StandardMaterial>,
-    nozzle_disc: Handle<Mesh>,
     nozzle_glow: Handle<StandardMaterial>,
-    /// Per hull: the glowing face inside its nozzles.
-    nozzle_faces: HashMap<String, Handle<StandardMaterial>>,
     plume_mesh: Handle<Mesh>,
     debris_mat: Handle<StandardMaterial>,
 }
@@ -155,7 +158,19 @@ pub fn setup_art(
     for m in &data().materials {
         let tint = rock_tint(&[(m.id.clone(), 0.7)]);
         rock_mats.insert(m.id.clone(), rock_materials.add(crate::fx::rock_material(rock_params(tint, rgb(&m.color), 0.85))));
-        ore_mats.insert(m.id.clone(), mats.add(glow_material(rgb(&m.color), 3.0)));
+        // Crystals: the ore's colour, glassy and glowing from within.
+        let c = rgb(&m.color);
+        let l = Color::srgb(c[0], c[1], c[2]).to_linear();
+        ore_mats.insert(
+            m.id.clone(),
+            mats.add(StandardMaterial {
+                base_color: Color::srgb(c[0], c[1], c[2]),
+                emissive: LinearRgba::rgb(l.red * 1.6, l.green * 1.6, l.blue * 1.6),
+                perceptual_roughness: 0.12,
+                reflectance: 0.8,
+                ..default()
+            }),
+        );
     }
     let mut hulls = HashMap::new();
     for h in &data().hulls {
@@ -178,22 +193,17 @@ pub fn setup_art(
         hulls,
         sphere: meshes.add(Sphere::new(1.0).mesh().ico(3).expect("sphere")),
         shield_sphere: meshes.add(Sphere::new(1.0).mesh().uv(96, 48)),
-        ore_mesh: meshes.add(Sphere::new(1.0).mesh().ico(0).expect("ore")),
+        ore_nuggets: (0..4).map(|i| {
+            let (rock, crystals) = crate::meshes::ore_nugget(i);
+            (meshes.add(rock), meshes.add(crystals))
+        }).collect(),
         ore_mats,
         puff_cache: HashMap::new(),
+        spark_cache: HashMap::new(),
         missile_mesh,
         missile_mat: mats.add(StandardMaterial { base_color: Color::srgb(0.75, 0.75, 0.78), metallic: 0.8, perceptual_roughness: 0.3, ..default() }),
         drone_mat: mats.add(glow_material([1.0, 0.7, 0.3], 8.0)),
-        nozzle_disc: meshes.add(Cylinder::new(1.0, 1.0).mesh().resolution(32).build().rotated_by(Quat::from_rotation_z(FRAC_PI_2))),
         nozzle_glow: mats.add(glow_material([1.0, 0.78, 0.5], 9.0)),
-        nozzle_faces: data()
-            .hulls
-            .iter()
-            .map(|h| {
-                let c = rgb(&h.exhaust);
-                (h.id.clone(), mats.add(glow_material([0.55 + c[0] * 0.45, 0.55 + c[1] * 0.45, 0.55 + c[2] * 0.45], 7.0)))
-            })
-            .collect(),
         plume_mesh: meshes.add(crate::fx::plume_mesh(24, 24)),
         debris_mat: mats.add(StandardMaterial { base_color: Color::srgb(0.42, 0.38, 0.34), perceptual_roughness: 0.95, ..default() }),
         engine_glow: mats.add(StandardMaterial { base_color: Color::LinearRgba(LinearRgba::new(1.2, 2.4, 4.5, 1.0)), unlit: true, ..default() }),
@@ -277,6 +287,9 @@ pub fn setup_scene(
     let blank = puff_mats.add(crate::fx::PuffMaterial { params: crate::fx::PuffParams { color: Vec4::ZERO, mode: Vec4::ZERO } });
     for i in 0..PARTICLE_POOL {
         commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(blank.clone()), Transform::default(), Visibility::Hidden, ParticleVis(i)));
+    }
+    for i in 0..SPARK_POOL {
+        commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(art.debris_mat.clone()), Transform::default(), Visibility::Hidden, SparkVis(i)));
     }
     for i in 0..CHUNK_POOL {
         commands.spawn((Mesh3d(art.rock_chunks[i % art.rock_chunks.len()].clone()), MeshMaterial3d(art.debris_mat.clone()), Transform::default(), Visibility::Hidden, ChunkVis(i)));
@@ -427,23 +440,48 @@ pub fn spin(time: Res<Time>, mut q: Query<(&Spinner, &mut Transform)>) {
     }
 }
 
-fn rock_rotation(r: &Rock) -> Quat {
-    Quat::from_axis_angle(r.axis, r.angle)
-}
 
-pub fn sync_rocks(mut commands: Commands, sim: Res<Sim>, art: Res<Art>, mut q: Query<(Entity, &RockVis, &mut Transform)>) {
+/// How a rock's cut-up mesh was last built (number of cuts and their total depth).
+#[derive(Component, Default)]
+pub struct RockCuts(usize, f32);
+
+pub fn sync_rocks(
+    mut commands: Commands,
+    sim: Res<Sim>,
+    art: Res<Art>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut q: Query<(Entity, &RockVis, &mut Transform, &mut Mesh3d, &mut RockCuts)>,
+) {
     let index: HashMap<u64, usize> = sim.rocks.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
     let mut seen = std::collections::HashSet::new();
-    for (e, v, mut t) in &mut q {
+    for (e, v, mut t, mut mesh, mut built) in &mut q {
         match index.get(&v.0) {
             Some(&i) => {
                 let r = &sim.rocks[i];
                 t.translation = r.pos;
-                t.rotation = rock_rotation(r);
+                t.rotation = r.rotation();
                 t.scale = Vec3::splat(r.radius);
                 seen.insert(v.0);
+                // Chunks cut out: rebuild its own mesh when the cuts change.
+                let depth: f32 = r.cuts.iter().map(|c| c.w).sum();
+                if r.cuts.len() != built.0 || (depth - built.1).abs() > 0.004 {
+                    let base = art.rocks[r.variant % art.rocks.len()].clone();
+                    if let Some(cut) = meshes.get(&base).map(|m| crate::meshes::cut_rock(m, &r.cuts)) {
+                        // Replace this rock's own mesh (never the shared one).
+                        if mesh.0 != base {
+                            meshes.remove(&mesh.0);
+                        }
+                        mesh.0 = meshes.add(cut);
+                    }
+                    *built = RockCuts(r.cuts.len(), depth);
+                }
             }
-            None => commands.entity(e).despawn(),
+            None => {
+                if !art.rocks.contains(&mesh.0) {
+                    meshes.remove(&mesh.0);
+                }
+                commands.entity(e).despawn()
+            }
         }
     }
     for r in &sim.rocks {
@@ -454,8 +492,9 @@ pub fn sync_rocks(mut commands: Commands, sim: Res<Sim>, art: Res<Art>, mut q: Q
         commands.spawn((
             Mesh3d(art.rocks[r.variant % art.rocks.len()].clone()),
             MeshMaterial3d(mat),
-            Transform::from_translation(r.pos).with_rotation(rock_rotation(r)).with_scale(Vec3::splat(r.radius)),
+            Transform::from_translation(r.pos).with_rotation(r.rotation()).with_scale(Vec3::splat(r.radius)),
             RockVis(r.id),
+            RockCuts::default(),
         ));
     }
 }
@@ -479,7 +518,14 @@ pub fn sync_ores(mut commands: Commands, sim: Res<Sim>, art: Res<Art>, mut q: Qu
             continue;
         }
         let Some(mat) = art.ore_mats.get(&o.material).cloned() else { continue };
-        commands.spawn((Mesh3d(art.ore_mesh.clone()), MeshMaterial3d(mat), Transform::from_translation(o.pos).with_scale(Vec3::splat(4.0)), OreVis(o.id)));
+        // A rock nugget with glowing crystals of the ore growing out of it.
+        let (rock, crystals) = art.ore_nuggets[(o.id % art.ore_nuggets.len() as u64) as usize].clone();
+        commands
+            .spawn((Transform::from_translation(o.pos).with_scale(Vec3::splat(4.5)), Visibility::Visible, OreVis(o.id)))
+            .with_children(|n| {
+                n.spawn((Mesh3d(rock), MeshMaterial3d(art.debris_mat.clone()), Transform::from_scale(Vec3::splat(0.55))));
+                n.spawn((Mesh3d(crystals), MeshMaterial3d(mat), Transform::default()));
+            });
     }
 }
 
@@ -559,7 +605,6 @@ pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, li
             p.spawn((Mesh3d(art.shield_sphere.clone()), MeshMaterial3d(shield_mat.clone()), Transform::from_translation(c).with_scale(radii), ShieldVis(id, shield_mat)));
             // Exhaust only where the model has real nozzles: a glowing face in each, and a
             // soft, turbulent plume that grows with thrust.
-            let face = art.nozzle_faces.get(&h.id).cloned().unwrap_or(art.nozzle_glow.clone());
             let c = rgb(&h.exhaust);
             let l = Color::srgb(c[0], c[1], c[2]).to_linear();
             for (k, (at, r)) in crate::models::nozzles(h).into_iter().enumerate() {
@@ -567,7 +612,6 @@ pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, li
                     params: crate::fx::PlumeParams { color: Vec4::new(l.red, l.green, l.blue, 2.2), state: Vec4::new(0.0, (id % 97) as f32 * 3.1 + k as f32 * 1.7, 1.0, 0.0) },
                 });
                 p.spawn((Transform::from_translation(at), Visibility::Inherited)).with_children(|e| {
-                    e.spawn((Mesh3d(art.nozzle_disc.clone()), MeshMaterial3d(face.clone()), Transform::from_scale(Vec3::new(r * 0.12, r * 0.9, r * 0.9))));
                     e.spawn((Mesh3d(art.plume_mesh.clone()), MeshMaterial3d(mat.clone()), Transform::from_scale(Vec3::new(r * 3.0, r * 0.85, r * 0.85)), Plume { ship: id, radius: r, mat }));
                 });
             }
@@ -662,13 +706,51 @@ pub fn sync_particles(
     sim: Res<Sim>,
     mut art: ResMut<Art>,
     mut puff_mats: ResMut<Assets<crate::fx::PuffMaterial>>,
-    mut puffs: Query<(&ParticleVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<crate::fx::PuffMaterial>), Without<ChunkVis>>,
-    mut chunks: Query<(&ChunkVis, &mut Transform, &mut Visibility), Without<ParticleVis>>,
+    mut puffs: Query<(&ParticleVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<crate::fx::PuffMaterial>), (Without<ChunkVis>, Without<SparkVis>)>,
+    mut chunks: Query<(&ChunkVis, &mut Transform, &mut Visibility), (Without<ParticleVis>, Without<SparkVis>)>,
+    mut sparks: Query<(&SparkVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), (Without<ParticleVis>, Without<ChunkVis>)>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
     // Newest first, so when the pools run short it's the oldest that go undrawn.
-    let (mut soft, mut hard): (Vec<&Particle>, Vec<&Particle>) = (Vec::new(), Vec::new());
+    let (mut soft, mut hard, mut hot): (Vec<&Particle>, Vec<&Particle>, Vec<&Particle>) = (Vec::new(), Vec::new(), Vec::new());
     for p in sim.particles.iter().rev() {
-        if p.debris > 0.0 { hard.push(p) } else { soft.push(p) }
+        if p.debris > 0.0 {
+            hard.push(p)
+        } else if p.glow > 0.0 && p.size <= 6.0 {
+            hot.push(p)
+        } else {
+            soft.push(p)
+        }
+    }
+    // Sparks: small solid glowing balls, streaked along their flight when fast.
+    for (sv, mut t, mut vis, mut mat) in &mut sparks {
+        let Some(p) = hot.get(sv.0) else {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            continue;
+        };
+        *vis = Visibility::Visible;
+        let fade = (p.life / 0.3).min(1.0);
+        let size = (p.size * 0.5 * fade).max(0.05);
+        t.translation = p.pos;
+        let speed = p.vel.length();
+        if speed > 40.0 {
+            t.rotation = Quat::from_rotation_arc(Vec3::Z, p.vel / speed);
+            t.scale = Vec3::new(size * 0.7, size * 0.7, size + speed * 0.018);
+        } else {
+            t.rotation = Quat::IDENTITY;
+            t.scale = Vec3::splat(size);
+        }
+        let key = ((p.color[0] * 15.0) as u8, (p.color[1] * 15.0) as u8, (p.color[2] * 15.0) as u8, p.glow.round().min(8.0) as u8);
+        let handle = art
+            .spark_cache
+            .entry(key)
+            .or_insert_with(|| mats.add(glow_material([key.0 as f32 / 15.0, key.1 as f32 / 15.0, key.2 as f32 / 15.0], key.3 as f32 * 1.2)))
+            .clone();
+        if mat.0 != handle {
+            mat.0 = handle;
+        }
     }
     for (cv, mut t, mut vis) in &mut chunks {
         let Some(p) = hard.get(cv.0) else {
@@ -1028,7 +1110,7 @@ pub fn update_tunnel(
 pub fn clear_world(
     mut commands: Commands,
     q: Query<Entity, Or<(With<RockVis>, With<ShipVis>, With<OreVis>, With<MissileVis>, With<SystemVis>)>>,
-    mut particles: Query<&mut Visibility, Or<(With<ParticleVis>, With<ChunkVis>)>>,
+    mut particles: Query<&mut Visibility, Or<(With<ParticleVis>, With<ChunkVis>, With<SparkVis>)>>,
 ) {
     for e in &q {
         commands.entity(e).despawn();

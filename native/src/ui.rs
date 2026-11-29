@@ -161,8 +161,8 @@ fn full_screen(dim: f32) -> (Node, BackgroundColor) {
 
 pub const CONTROLS: &str = "\
 Keyboard flies the ship; the mouse swings the camera round it and aims.
-Q / E            speed up / slow down (the set speed holds)
-W / S  (Up / Down)   nose up / down        A / D        turn left / right
+W / S            thrust / reverse          Q / E        speed up / slow down (holds)
+Up / Down        nose up / down            A / D        turn left / right
 Left / Right     roll                      R / F  (Space / Ctrl)   move up / down
 Z / C            slide left / right
 Mouse            look around the ship; the guns aim at the crosshair. V / middle click: view behind

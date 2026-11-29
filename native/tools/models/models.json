@@ -5,7 +5,7 @@
     "author": "rossrobotics",
     "license": "CC BY 4.0",
     "forward": "+z",
-    "triangles": 20000,
+    "triangles": 70000,
     "texture": 2048,
     "detail": 1024,
     "bake": true
@@ -35,7 +35,7 @@
     "author": "rossrobotics",
     "license": "CC BY 4.0",
     "forward": "+x",
-    "triangles": 30000,
+    "triangles": 140000,
     "texture": 2048,
     "detail": 1024,
     "bake": true
@@ -55,10 +55,7 @@
     "author": "Ace_Fighter",
     "license": "CC BY-NC 4.0",
     "forward": "-x",
-    "triangles": 40000,
     "texture": 4096,
-    "rebuild_normals": true,
-    "error": 0.01,
     "detail": 2048
   },
   "hatak": {
