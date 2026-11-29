@@ -17,6 +17,8 @@ const ROCK_SHADER: &str = "embedded://some_awesome_game/shaders/rock.wgsl";
 const SHIELD_SHADER: &str = "embedded://some_awesome_game/shaders/shield.wgsl";
 const TRAVEL_SHADER: &str = "embedded://some_awesome_game/shaders/travel.wgsl";
 const HORIZON_SHADER: &str = "embedded://some_awesome_game/shaders/horizon.wgsl";
+const PLUME_SHADER: &str = "embedded://some_awesome_game/shaders/plume.wgsl";
+const PUFF_SHADER: &str = "embedded://some_awesome_game/shaders/puff.wgsl";
 
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "shaders/common.wgsl");
@@ -25,12 +27,16 @@ pub fn plugin(app: &mut App) {
     embedded_asset!(app, "shaders/shield.wgsl");
     embedded_asset!(app, "shaders/travel.wgsl");
     embedded_asset!(app, "shaders/horizon.wgsl");
+    embedded_asset!(app, "shaders/plume.wgsl");
+    embedded_asset!(app, "shaders/puff.wgsl");
     app.add_plugins((
         MaterialPlugin::<HullMaterial>::default(),
         MaterialPlugin::<RockMaterial>::default(),
         MaterialPlugin::<ShieldMaterial>::default(),
         MaterialPlugin::<TravelMaterial>::default(),
         MaterialPlugin::<HorizonMaterial>::default(),
+        MaterialPlugin::<PlumeMaterial>::default(),
+        MaterialPlugin::<PuffMaterial>::default(),
     ))
     .add_systems(PreStartup, load_common);
 }
@@ -159,6 +165,103 @@ impl Material for ShieldMaterial {
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
         Ok(())
+    }
+}
+
+// ------------------------------------------------------------ engine plumes
+
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct PlumeParams {
+    /// rgb: exhaust colour, a: brightness
+    pub color: Vec4,
+    /// x: thrust 0..1, y: seed, z: length factor
+    pub state: Vec4,
+}
+
+/// A soft, turbulent exhaust plume (see shaders/plume.wgsl), drawn additively on a cone
+/// that streams back from a nozzle.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct PlumeMaterial {
+    #[uniform(0)]
+    pub params: PlumeParams,
+}
+
+impl Material for PlumeMaterial {
+    fn fragment_shader() -> ShaderRef {
+        PLUME_SHADER.into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+    fn specialize(
+        _pipeline: &MaterialPipeline<Self>,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// The plume's cone: radius 1 at the nozzle (x = 0), streaming back along -X for one unit
+/// and narrowing; uv.x goes round, uv.y from the nozzle (0) to the tail (1).
+pub fn plume_mesh(around: u32, along: u32) -> Mesh {
+    let mut pos = Vec::new();
+    let mut normal = Vec::new();
+    let mut uv = Vec::new();
+    for j in 0..=along {
+        let v = j as f32 / along as f32;
+        // Swells a little just behind the nozzle, then tapers.
+        let r = (1.0 + 0.25 * (v * 3.5).min(1.0) - 0.95 * v * v).max(0.05);
+        for i in 0..=around {
+            let u = i as f32 / around as f32;
+            let a = u * std::f32::consts::TAU;
+            pos.push([-v, a.cos() * r, a.sin() * r]);
+            normal.push([0.0, a.cos(), a.sin()]);
+            uv.push([u, v]);
+        }
+    }
+    let mut idx = Vec::new();
+    let row = around + 1;
+    for j in 0..along {
+        for i in 0..around {
+            let a = j * row + i;
+            let b = a + row;
+            idx.extend_from_slice(&[a, a + 1, b, a + 1, b + 1, b]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normal)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(Indices::U32(idx))
+}
+
+// ------------------------------------------------------------ smoke and fire puffs
+
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct PuffParams {
+    /// rgb: colour, a: opacity (smoke) or brightness (fire)
+    pub color: Vec4,
+    /// x: 1 for glowing fire / sparks (drawn additively), 0 for smoke
+    pub mode: Vec4,
+}
+
+/// A soft round puff for particles (see shaders/puff.wgsl): smoke lit by the sun with
+/// ragged, see-through edges, or glowing fire that is brightest at its heart.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct PuffMaterial {
+    #[uniform(0)]
+    pub params: PuffParams,
+}
+
+impl Material for PuffMaterial {
+    fn fragment_shader() -> ShaderRef {
+        PUFF_SHADER.into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        if self.params.mode.x > 0.5 { AlphaMode::Add } else { AlphaMode::Blend }
     }
 }
 
@@ -295,12 +398,13 @@ pub fn kawoosh_mesh(around: u32, along: u32) -> Mesh {
     let mut uv = Vec::new();
     for j in 0..=along {
         let v = j as f32 / along as f32;
-        // Full width almost all the way, then a rounded, blunt front.
-        let body = (1.0 - v.powf(5.0)).max(0.0).powf(0.35);
+        // Bulging out in the middle like a bursting bubble of water, with a rounded, blunt
+        // front.
+        let body = (1.0 - v.powf(4.0)).max(0.0).powf(0.4) * (0.82 + 0.38 * (v * std::f32::consts::PI).sin());
         for i in 0..=around {
             let u = i as f32 / around as f32;
             let a = u * std::f32::consts::TAU;
-            let r = body * (0.92 + 0.22 * bumps(u, v));
+            let r = body * (0.88 + 0.3 * bumps(u, v));
             let z = v * (1.0 + 0.06 * (bumps(u + 0.37, v) - 0.5));
             pos.push([a.cos() * r, a.sin() * r, z]);
             uv.push([u, v]);

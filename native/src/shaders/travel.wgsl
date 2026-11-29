@@ -105,8 +105,24 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let core = exp(-r * r / (0.012 * (0.4 + open * 0.6)));
         let teal = vec3<f32>(0.32, 0.72, 0.85);
         let white = vec3<f32>(0.92, 0.97, 1.0);
-        c = teal * halo * 0.9 + white * filaments * fil_fade + white * core * 3.5;
-        c *= smoothstep(1.0, 0.7, r) * smoothstep(0.0, 0.05, open);
+        // Lightning: jagged bolts crackling out from the core, each lasting a few frames
+        // before it jumps somewhere else.
+        var bolts = 0.0;
+        let frame = floor(globals.time * 9.0);
+        for (var k = 0; k < 6; k++) {
+            let kf = f32(k) + travel.mode.z * 7.0;
+            let seed = vec2<f32>(kf * 3.17, frame + kf * 1.3);
+            let a0 = hash(seed);
+            let reach_k = 0.35 + 0.6 * hash(seed + 5.0);
+            // Jagged: the bolt's angle wanders more the further out it goes.
+            let jag = (fbm(vec2<f32>(r * 9.0 + kf * 4.0, frame * 0.7)) - 0.5) * 0.16 + (noise(vec2<f32>(r * 40.0, kf + frame)) - 0.5) * 0.03;
+            let d = abs(fract(ang - a0 - jag * r + 0.5) - 0.5) * 6.2831853 * r;
+            let width = 0.006 + 0.01 * (1.0 - r);
+            let on = step(0.35, hash(seed + 11.0)) * (1.0 - smoothstep(reach_k * reach * 0.7, reach_k * reach, r)) * smoothstep(0.04, 0.1, r);
+            bolts += exp(-d * d / (width * width)) * on;
+        }
+        c = teal * halo * 0.9 + white * filaments * fil_fade * 1.4 + white * core * 6.0 + vec3<f32>(0.85, 0.95, 1.0) * bolts * 4.0 + teal * bolts * 2.0;
+        c *= (1.0 - smoothstep(0.7, 1.0, r)) * smoothstep(0.0, 0.05, open);
     }
     // Additive: Bevy blends "add" as premultiplied alpha, so alpha must be 0.
     return vec4<f32>(c * intensity, 0.0);

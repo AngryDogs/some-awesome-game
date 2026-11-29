@@ -22,6 +22,7 @@ pub struct Slot {
 }
 
 #[derive(Deserialize, Clone, Debug)]
+#[allow(dead_code)]
 pub struct EngineDef {
     pub x: f32,
     pub y: f32,

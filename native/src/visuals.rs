@@ -28,10 +28,19 @@ pub struct OreVis(pub u64);
 pub struct MissileVis(pub u64);
 #[derive(Component)]
 pub struct ParticleVis(pub usize);
+/// A rock chunk from the particle list (the rest are puffs).
+#[derive(Component)]
+pub struct ChunkVis(pub usize);
+const CHUNK_POOL: usize = 160;
 #[derive(Component)]
 pub struct ShieldVis(pub u64, pub Handle<crate::fx::ShieldMaterial>);
+/// An exhaust plume at a nozzle: the ship, the nozzle radius and the plume's material.
 #[derive(Component)]
-pub struct EngineGlow(pub u64, pub f32);
+pub struct Plume {
+    pub ship: u64,
+    pub radius: f32,
+    pub mat: Handle<crate::fx::PlumeMaterial>,
+}
 /// Atlantis's shield bubble and its material.
 #[derive(Component)]
 pub struct CityShield(pub Handle<crate::fx::ShieldMaterial>);
@@ -51,7 +60,9 @@ pub struct ChevronLamp(pub usize, pub Handle<StandardMaterial>);
 #[derive(Component)]
 pub struct Horizon(pub Handle<crate::fx::HorizonMaterial>);
 #[derive(Component)]
-pub struct Kawoosh(pub Handle<crate::fx::HorizonMaterial>);
+/// A kawoosh surface: its material and its size (negative: the inner column, turning the
+/// other way).
+pub struct Kawoosh(pub Handle<crate::fx::HorizonMaterial>, pub f32);
 #[derive(Component)]
 pub struct GateLight;
 #[derive(Component)]
@@ -62,7 +73,9 @@ pub struct Tunnel;
 pub struct TunnelWall(pub Handle<crate::fx::TravelMaterial>);
 /// The hyperspace window: the one a ship flies into (`false`) or the one it comes out of.
 #[derive(Component)]
-pub struct HyperWindow(pub bool, pub Handle<crate::fx::TravelMaterial>);
+/// A hyperspace window layer: exit (true) or entry window, its material, and its layer
+/// (0 in front; deeper layers sit further into the window, smaller and dimmer).
+pub struct HyperWindow(pub bool, pub Handle<crate::fx::TravelMaterial>, pub u8);
 #[derive(Component)]
 pub struct Spinner(pub Vec3);
 
@@ -80,16 +93,17 @@ pub struct Art {
     pub shield_sphere: Handle<Mesh>,
     ore_mesh: Handle<Mesh>,
     ore_mats: HashMap<String, Handle<StandardMaterial>>,
-    glow_cache: HashMap<(u8, u8, u8, u8), Handle<StandardMaterial>>,
+    puff_cache: HashMap<(u8, u8, u8, u8, u8), Handle<crate::fx::PuffMaterial>>,
     missile_mesh: Handle<Mesh>,
     missile_mat: Handle<StandardMaterial>,
     drone_mat: Handle<StandardMaterial>,
     engine_glow: Handle<StandardMaterial>,
     nozzle_disc: Handle<Mesh>,
     nozzle_glow: Handle<StandardMaterial>,
-    nozzle_plume: Handle<StandardMaterial>,
+    /// Per hull: the glowing face inside its nozzles.
+    nozzle_faces: HashMap<String, Handle<StandardMaterial>>,
+    plume_mesh: Handle<Mesh>,
     debris_mat: Handle<StandardMaterial>,
-    exhaust_mats: HashMap<String, Handle<StandardMaterial>>,
 }
 
 #[derive(Resource)]
@@ -144,14 +158,12 @@ pub fn setup_art(
         ore_mats.insert(m.id.clone(), mats.add(glow_material(rgb(&m.color), 3.0)));
     }
     let mut hulls = HashMap::new();
-    let mut exhaust_mats = HashMap::new();
     for h in &data().hulls {
         let body = meshes.add(meshes::hull_mesh(h));
         let edges = meshes.add(meshes::hull_edges(h));
         let body_mat = mats.add(StandardMaterial { base_color: Color::WHITE, metallic: 0.55, perceptual_roughness: 0.45, ..default() });
         let edge_mat = mats.add(glow_material(rgb(&h.color), 2.2));
         hulls.insert(h.id.clone(), (body, edges, body_mat, edge_mat));
-        exhaust_mats.insert(h.id.clone(), mats.add(glow_material(rgb(&h.exhaust), 6.0)));
     }
     let missile_mesh = meshes.add(Capsule3d::new(1.6, 9.0).mesh().build().rotated_by(Quat::from_rotation_z(FRAC_PI_2)));
     commands.insert_resource(Art {
@@ -168,27 +180,36 @@ pub fn setup_art(
         shield_sphere: meshes.add(Sphere::new(1.0).mesh().uv(96, 48)),
         ore_mesh: meshes.add(Sphere::new(1.0).mesh().ico(0).expect("ore")),
         ore_mats,
-        glow_cache: HashMap::new(),
+        puff_cache: HashMap::new(),
         missile_mesh,
         missile_mat: mats.add(StandardMaterial { base_color: Color::srgb(0.75, 0.75, 0.78), metallic: 0.8, perceptual_roughness: 0.3, ..default() }),
         drone_mat: mats.add(glow_material([1.0, 0.7, 0.3], 8.0)),
         nozzle_disc: meshes.add(Cylinder::new(1.0, 1.0).mesh().resolution(32).build().rotated_by(Quat::from_rotation_z(FRAC_PI_2))),
         nozzle_glow: mats.add(glow_material([1.0, 0.78, 0.5], 9.0)),
-        nozzle_plume: mats.add(StandardMaterial {
-            base_color: Color::LinearRgba(LinearRgba::new(2.2, 1.3, 0.6, 0.45)),
-            unlit: true,
-            alpha_mode: AlphaMode::Add,
-            ..default()
-        }),
+        nozzle_faces: data()
+            .hulls
+            .iter()
+            .map(|h| {
+                let c = rgb(&h.exhaust);
+                (h.id.clone(), mats.add(glow_material([0.55 + c[0] * 0.45, 0.55 + c[1] * 0.45, 0.55 + c[2] * 0.45], 7.0)))
+            })
+            .collect(),
+        plume_mesh: meshes.add(crate::fx::plume_mesh(24, 24)),
         debris_mat: mats.add(StandardMaterial { base_color: Color::srgb(0.42, 0.38, 0.34), perceptual_roughness: 0.95, ..default() }),
         engine_glow: mats.add(StandardMaterial { base_color: Color::LinearRgba(LinearRgba::new(1.2, 2.4, 4.5, 1.0)), unlit: true, ..default() }),
-        exhaust_mats,
     });
 }
 
 /// Camera, lights, starfield, particle pool and the travel tunnel: things that live for
 /// the whole session.
-pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, art: Res<Art>, mut travel_mats: ResMut<Assets<crate::fx::TravelMaterial>>) {
+pub fn setup_scene(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    art: Res<Art>,
+    mut travel_mats: ResMut<Assets<crate::fx::TravelMaterial>>,
+    mut puff_mats: ResMut<Assets<crate::fx::PuffMaterial>>,
+) {
     commands.spawn((
         Camera3d::default(),
         Camera { hdr: true, clear_color: ClearColorConfig::Custom(Color::srgb(0.004, 0.006, 0.014)), ..default() },
@@ -249,8 +270,13 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     for i in 0..8 {
         commands.spawn((PointLight { intensity: 0.0, range: 100.0, shadows_enabled: false, ..default() }, Transform::default(), FlashLight(i)));
     }
+    // Particles: soft puffs (smoke, dust, fire, sparks), and tumbling rock chunks.
+    let blank = puff_mats.add(crate::fx::PuffMaterial { params: crate::fx::PuffParams { color: Vec4::ZERO, mode: Vec4::ZERO } });
     for i in 0..PARTICLE_POOL {
-        commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(art.missile_mat.clone()), Transform::default(), Visibility::Hidden, ParticleVis(i)));
+        commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(blank.clone()), Transform::default(), Visibility::Hidden, ParticleVis(i)));
+    }
+    for i in 0..CHUNK_POOL {
+        commands.spawn((Mesh3d(art.rock_chunks[i % art.rock_chunks.len()].clone()), MeshMaterial3d(art.debris_mat.clone()), Transform::default(), Visibility::Hidden, ChunkVis(i)));
     }
 
     // Tunnel: an open tube around the camera in transit, drawn by the travel shader
@@ -265,8 +291,12 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     // Hyperspace windows: a swirling vortex disc for going in, and one for coming out.
     let disc = meshes.add(Circle::new(1.0).mesh().resolution(64).build());
     for exit in [false, true] {
-        let m = travel_mats.add(crate::fx::TravelMaterial { params: crate::fx::TravelParams { mode: Vec4::new(crate::fx::TRAVEL_WINDOW, 1.0, 1.0, 0.0) } });
-        commands.spawn((Mesh3d(disc.clone()), MeshMaterial3d(m.clone()), Transform::default(), Visibility::Hidden, HyperWindow(exit, m)));
+        for layer in 0..3u8 {
+            // Each layer runs its own pattern (a different time rate).
+            let rate = [1.0, 1.31, 0.77][layer as usize];
+            let m = travel_mats.add(crate::fx::TravelMaterial { params: crate::fx::TravelParams { mode: Vec4::new(crate::fx::TRAVEL_WINDOW, 1.0, rate, 0.0) } });
+            commands.spawn((Mesh3d(disc.clone()), MeshMaterial3d(m.clone()), Transform::default(), Visibility::Hidden, HyperWindow(exit, m, layer)));
+        }
     }
 }
 
@@ -300,7 +330,7 @@ pub fn build_system(
     });
 
     // Stargate.
-    let horizon_mat = horizon_mats.add(crate::fx::HorizonMaterial { params: crate::fx::HorizonParams { mode: Vec4::new(0.0, 1.0, 0.0, 1.0), shape: Vec4::new(GATE_INNER, GATE_INNER * 0.28, GATE_INNER * 0.018, 0.0) }, additive: false });
+    let horizon_mat = horizon_mats.add(crate::fx::HorizonMaterial { params: crate::fx::HorizonParams { mode: Vec4::new(0.0, 1.0, 0.0, 1.0), shape: Vec4::new(GATE_INNER, GATE_INNER * 0.42, GATE_INNER * 0.022, 0.0) }, additive: false });
     let kawoosh_mat = horizon_mats.add(crate::fx::HorizonMaterial { params: crate::fx::HorizonParams { mode: Vec4::new(1.0, 1.0, 0.0, 1.0), shape: Vec4::ZERO }, additive: false });
     let lamp_off = [0.35, 0.15, 0.08];
     commands
@@ -333,7 +363,10 @@ pub fn build_system(
                     });
             }
             g.spawn((Mesh3d(meshes.add(crate::fx::disc_mesh(GATE_INNER, 48, 128))), MeshMaterial3d(horizon_mat.clone()), Transform::default(), Visibility::Hidden, Horizon(horizon_mat)));
-            g.spawn((Mesh3d(meshes.add(crate::fx::kawoosh_mesh(72, 40))), MeshMaterial3d(kawoosh_mat.clone()), Transform::default(), Visibility::Hidden, Kawoosh(kawoosh_mat)));
+            let kawoosh_mesh = meshes.add(crate::fx::kawoosh_mesh(72, 40));
+            g.spawn((Mesh3d(kawoosh_mesh.clone()), MeshMaterial3d(kawoosh_mat.clone()), Transform::default(), Visibility::Hidden, Kawoosh(kawoosh_mat.clone(), 1.0)));
+            // A churning inner column, turning the other way, pushed out a little further.
+            g.spawn((Mesh3d(kawoosh_mesh), MeshMaterial3d(kawoosh_mat.clone()), Transform::default(), Visibility::Hidden, Kawoosh(kawoosh_mat, -0.62)));
             g.spawn((PointLight { color: Color::srgb(0.5, 0.7, 1.0), intensity: 0.0, range: 1500.0, radius: 40.0, ..default() }, Transform::from_xyz(0.0, 0.0, 40.0), GateLight));
         });
     // No DHD in space: the ship dials the gate itself.
@@ -481,6 +514,7 @@ pub struct ShipSpawner<'w> {
     pub models: Res<'w, crate::models::Models>,
     pub shield_mats: ResMut<'w, Assets<crate::fx::ShieldMaterial>>,
     pub hull_mats: ResMut<'w, Assets<crate::fx::HullMaterial>>,
+    pub plume_mats: ResMut<'w, Assets<crate::fx::PlumeMaterial>>,
 }
 
 /// Spawns a ship's visuals (hull, shield, engine glow) under a new entity and
@@ -490,7 +524,6 @@ pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, li
     let h = &ship.stats.hull;
     let id = ship.id;
     let (body, edges, body_mat, edge_mat) = art.hulls.get(&h.id).cloned().expect("hull art");
-    let exhaust = art.exhaust_mats.get(&h.id).cloned().unwrap();
     let (c, radii) = ship.shield_shape();
     let shield_mat = sp.shield_mats.add(crate::fx::ShieldMaterial::new(rgb(&h.shield_color), 0.0, 0.0, 1.0));
     let model = sp.models.scene(&h.id).zip(crate::models::ship_transform(h));
@@ -521,22 +554,18 @@ pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, li
             // Modules are not drawn: they are part of the ship, and weapons fire from their
             // mounts.
             p.spawn((Mesh3d(art.shield_sphere.clone()), MeshMaterial3d(shield_mat.clone()), Transform::from_translation(c).with_scale(radii), ShieldVis(id, shield_mat)));
-            // Round nozzles (BC-304): a glowing face in each nozzle and a short, soft plume.
-            let nozzles = crate::models::nozzles(h);
-            for &(at, r) in &nozzles {
-                p.spawn((Transform::from_translation(at), Visibility::Inherited)).with_children(|e| {
-                    e.spawn((
-                        Mesh3d(art.nozzle_disc.clone()),
-                        MeshMaterial3d(art.nozzle_glow.clone()),
-                        Transform::from_scale(Vec3::new(r * 0.15, r * 0.92, r * 0.92)),
-                    ));
-                    e.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(art.nozzle_plume.clone()), Transform::default(), EngineGlow(id, -r * 2.2)));
+            // Exhaust only where the model has real nozzles: a glowing face in each, and a
+            // soft, turbulent plume that grows with thrust.
+            let face = art.nozzle_faces.get(&h.id).cloned().unwrap_or(art.nozzle_glow.clone());
+            let c = rgb(&h.exhaust);
+            let l = Color::srgb(c[0], c[1], c[2]).to_linear();
+            for (k, (at, r)) in crate::models::nozzles(h).into_iter().enumerate() {
+                let mat = sp.plume_mats.add(crate::fx::PlumeMaterial {
+                    params: crate::fx::PlumeParams { color: Vec4::new(l.red, l.green, l.blue, 2.2), state: Vec4::new(0.0, (id % 97) as f32 * 3.1 + k as f32 * 1.7, 1.0, 0.0) },
                 });
-            }
-            // Engine plumes at the stern, streaming backward.
-            for (at, size) in if nozzles.is_empty() { crate::models::engine_positions(h) } else { Vec::new() } {
                 p.spawn((Transform::from_translation(at), Visibility::Inherited)).with_children(|e| {
-                    e.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(exhaust.clone()), Transform::default(), EngineGlow(id, size)));
+                    e.spawn((Mesh3d(art.nozzle_disc.clone()), MeshMaterial3d(face.clone()), Transform::from_scale(Vec3::new(r * 0.12, r * 0.9, r * 0.9))));
+                    e.spawn((Mesh3d(art.plume_mesh.clone()), MeshMaterial3d(mat.clone()), Transform::from_scale(Vec3::new(r * 3.0, r * 0.85, r * 0.85)), Plume { ship: id, radius: r, mat }));
                 });
             }
             if light {
@@ -578,7 +607,8 @@ pub fn update_ship_fx(
     mut mats: ResMut<Assets<crate::fx::ShieldMaterial>>,
     shields: Query<&ShieldVis>,
     city: Query<&CityShield>,
-    mut engines: Query<(&EngineGlow, &mut Transform)>,
+    mut plumes: Query<(&Plume, &mut Transform)>,
+    mut plume_mats: ResMut<Assets<crate::fx::PlumeMaterial>>,
 ) {
     for cs in &city {
         if let Some(m) = mats.get_mut(&cs.0) {
@@ -611,82 +641,80 @@ pub fn update_ship_fx(
             }
         }
     }
-    for (eg, mut t) in &mut engines {
-        let Some(&i) = index.get(&eg.0) else { continue };
+    for (pl, mut t) in &mut plumes {
+        let Some(&i) = index.get(&pl.ship) else { continue };
         let s = &sim.ships[i];
-        if eg.1 < 0.0 {
-            // Nozzle plume: a short, soft glow just behind the nozzle, longer with thrust.
-            let r = -eg.1;
-            let flicker = 0.95 + 0.05 * (sim.time * 30.0 + r).sin();
-            let length = r * (0.35 + s.thrust_level * 0.9) * flicker;
-            t.scale = Vec3::new(length, r * 0.42, r * 0.42);
-            t.translation = Vec3::new(-length * 0.7, 0.0, 0.0);
-            continue;
+        // Idling engines show a short glow; full thrust a long plume.
+        let thrust = if s.alive { s.thrust_level.clamp(0.0, 1.0) } else { 0.0 };
+        let length = pl.radius * (2.0 + thrust * 9.0);
+        let width = pl.radius * (0.75 + thrust * 0.2);
+        t.scale = Vec3::new(length, width, width);
+        if let Some(m) = plume_mats.get_mut(&pl.mat) {
+            m.params.state.x = thrust;
         }
-        let k = 0.25 + s.thrust_level * 0.9;
-        let flicker = 0.9 + 0.1 * (sim.time * 40.0 + eg.1).sin();
-        let length = eg.1 * (0.5 + s.thrust_level * 2.2) * flicker;
-        t.scale = Vec3::new(length, eg.1 * 0.38 * k, eg.1 * 0.38 * k).max(Vec3::splat(0.01));
-        // The plume starts at the nozzle and streams out behind the ship.
-        t.translation = Vec3::new(-length * 0.85, 0.0, 0.0);
     }
 }
 
 pub fn sync_particles(
     sim: Res<Sim>,
     mut art: ResMut<Art>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut q: Query<(&ParticleVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>, &mut Mesh3d)>,
+    mut puff_mats: ResMut<Assets<crate::fx::PuffMaterial>>,
+    mut puffs: Query<(&ParticleVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<crate::fx::PuffMaterial>), Without<ChunkVis>>,
+    mut chunks: Query<(&ChunkVis, &mut Transform, &mut Visibility), Without<ParticleVis>>,
 ) {
-    let n = sim.particles.len();
-    for (pv, mut t, mut vis, mut mat, mut mesh) in &mut q {
-        if pv.0 >= n {
+    // Newest first, so when the pools run short it's the oldest that go undrawn.
+    let (mut soft, mut hard): (Vec<&Particle>, Vec<&Particle>) = (Vec::new(), Vec::new());
+    for p in sim.particles.iter().rev() {
+        if p.debris > 0.0 { hard.push(p) } else { soft.push(p) }
+    }
+    for (cv, mut t, mut vis) in &mut chunks {
+        let Some(p) = hard.get(cv.0) else {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
             continue;
-        }
-        let p = &sim.particles[n - 1 - pv.0];
-        *vis = Visibility::Visible;
-        let (want_mesh, handle) = if p.debris > 0.0 {
-            // A tumbling chunk of rock, lit like the asteroids.
-            let spin = p.debris;
-            let age = p.life * spin;
-            t.translation = p.pos;
-            t.rotation = Quat::from_euler(EulerRot::XYZ, age, age * 0.7 + pv.0 as f32, age * 0.4);
-            t.scale = Vec3::splat(p.size * (p.life / 0.5).min(1.0));
-            (art.rock_chunks[pv.0 % art.rock_chunks.len()].clone(), art.debris_mat.clone())
-        } else {
-            let fade = (p.life / 0.3).min(1.0);
-            let size = (p.size * 0.5 * fade).max(0.05);
-            t.translation = p.pos;
-            // Fast sparks are drawn as streaks along their flight.
-            let speed = p.vel.length();
-            if p.glow > 0.0 && speed > 40.0 {
-                t.rotation = Quat::from_rotation_arc(Vec3::Z, p.vel / speed);
-                t.scale = Vec3::new(size * 0.7, size * 0.7, size + speed * 0.018);
-            } else {
-                t.rotation = Quat::IDENTITY;
-                t.scale = Vec3::splat(size);
-            }
-            let key = ((p.color[0] * 15.0) as u8, (p.color[1] * 15.0) as u8, (p.color[2] * 15.0) as u8, p.glow.round().min(8.0) as u8);
-            let handle = art
-                .glow_cache
-                .entry(key)
-                .or_insert_with(|| {
-                    let c = [key.0 as f32 / 15.0, key.1 as f32 / 15.0, key.2 as f32 / 15.0];
-                    if key.3 == 0 {
-                        mats.add(StandardMaterial { base_color: Color::srgba(c[0] * 0.9, c[1] * 0.9, c[2] * 0.9, 0.22), alpha_mode: AlphaMode::Blend, unlit: true, ..default() })
-                    } else {
-                        mats.add(glow_material(c, key.3 as f32 * 1.2))
-                    }
-                })
-                .clone();
-            (art.sphere.clone(), handle)
         };
-        if mesh.0 != want_mesh {
-            mesh.0 = want_mesh;
+        *vis = Visibility::Visible;
+        // A tumbling chunk of rock, lit like the asteroids.
+        let age = p.life * p.debris;
+        t.translation = p.pos;
+        t.rotation = Quat::from_euler(EulerRot::XYZ, age, age * 0.7 + cv.0 as f32, age * 0.4);
+        t.scale = Vec3::splat(p.size * (p.life / 0.5).min(1.0));
+    }
+    for (pv, mut t, mut vis, mut mat) in &mut puffs {
+        let Some(p) = soft.get(pv.0) else {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            continue;
+        };
+        *vis = Visibility::Visible;
+        let fade = (p.life / 0.4).min(1.0);
+        let glowing = p.glow > 0.0;
+        // Fire shrinks as it dies; smoke stays its size and thins out.
+        let size = if glowing { (p.size * 0.5 * fade).max(0.05) } else { (p.size * 0.5).max(0.05) };
+        t.translation = p.pos;
+        // Fast sparks are drawn as streaks along their flight.
+        let speed = p.vel.length();
+        if glowing && speed > 40.0 {
+            t.rotation = Quat::from_rotation_arc(Vec3::Z, p.vel / speed);
+            t.scale = Vec3::new(size * 0.6, size * 0.6, size + speed * 0.02);
+        } else {
+            t.rotation = Quat::IDENTITY;
+            t.scale = Vec3::splat(size);
         }
+        let level = (fade * 7.0).round() as u8;
+        let key = ((p.color[0] * 15.0) as u8, (p.color[1] * 15.0) as u8, (p.color[2] * 15.0) as u8, p.glow.round().min(8.0) as u8, level);
+        let handle = art
+            .puff_cache
+            .entry(key)
+            .or_insert_with(|| {
+                let c = Color::srgb(key.0 as f32 / 15.0, key.1 as f32 / 15.0, key.2 as f32 / 15.0).to_linear();
+                let f = key.4 as f32 / 7.0;
+                let (a, mode) = if key.3 == 0 { (0.6 * f, 0.0) } else { (key.3 as f32 * 1.1 * (0.3 + 0.7 * f), 1.0) };
+                puff_mats.add(crate::fx::PuffMaterial { params: crate::fx::PuffParams { color: Vec4::new(c.red, c.green, c.blue, a), mode: Vec4::new(mode, 0.0, 0.0, 0.0) } })
+            })
+            .clone();
         if mat.0 != handle {
             mat.0 = handle;
         }
@@ -829,10 +857,12 @@ pub fn update_gate_visuals(
             let u = g.kawoosh;
             let reach = if u < 0.22 { (u / 0.22).powf(0.6) } else if u < 0.45 { 1.0 + 0.05 * ((u - 0.22) * 40.0).sin() } else { (1.0 - (u - 0.45) / 0.55).max(0.0).powf(1.6) };
             let width = 0.95 - 0.15 * (1.0 - reach);
+            let (size, turn) = (k.1.abs(), k.1.signum());
+            let long = if k.1 < 0.0 { 1.25 } else { 1.0 };
             *vis = Visibility::Visible;
             t.translation = Vec3::ZERO;
-            t.rotation = Quat::from_rotation_z(time.elapsed_secs() * 2.0);
-            t.scale = Vec3::new(GATE_INNER * width, GATE_INNER * width, (GATE_INNER * 2.4 * reach).max(0.5));
+            t.rotation = Quat::from_rotation_z(time.elapsed_secs() * 2.4 * turn);
+            t.scale = Vec3::new(GATE_INNER * width * size, GATE_INNER * width * size, (GATE_INNER * 3.4 * reach * long).max(0.5));
             if let Some(m) = horizon_mats.get_mut(&k.0) {
                 m.params.mode = Vec4::new(1.0, 0.7, 1.0, 1.0);
             }
@@ -881,8 +911,9 @@ pub fn update_camera(
         let fwd = d / len;
         let side = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
         let up = side.cross(fwd).normalize_or(Vec3::Y);
-        let pos = *from - fwd * len * (0.42 - tw * 0.02) + side * len * 0.5 + up * len * 0.2;
-        let look = from.lerp(*window, 0.55);
+        let pos = *from - fwd * len * (0.18 - tw * 0.012) + side * len * 0.34 + up * len * 0.13;
+        // Follow the ship, keeping the window in view.
+        let look = p.pos.lerp(*window, 0.45);
         t.translation = pos;
         t.look_at(look, up);
         rig.rot = t.rotation;
@@ -959,9 +990,11 @@ pub fn update_tunnel(
             match &sim.transition {
                 Some(Transition::Hyper { phase: 0, t: tw, window: at, .. }) => {
                     let toward = (*at - player.pos).normalize_or(player.forward());
-                    let size = player.radius() * 2.2 + 60.0;
-                    let open = (tw / 0.9).min(1.0);
-                    Some((*at, toward, size, open * open * (3.0 - 2.0 * open), 1.0 + (tw - 2.0).max(0.0) * 2.0))
+                    let size = player.radius() * 3.0 + 140.0;
+                    let open = (tw / 1.6).min(1.0);
+                    // Brighter and brighter as the ship closes in.
+                    let near = (tw - HYPER_ARC_START - HYPER_ARC_TIME * 0.6).max(0.0);
+                    Some((*at, toward, size, open * open * (3.0 - 2.0 * open), 1.3 + near * 1.6))
                 }
                 _ => None,
             }
@@ -969,12 +1002,18 @@ pub fn update_tunnel(
         match state {
             Some((at, facing, size, open, bright)) if open > 0.01 => {
                 *vis = Visibility::Visible;
-                // A glowing burst: always turned to face the camera, and much bigger than the ship.
+                // A glowing burst, always turned to face the camera and much bigger than the
+                // ship, in three layers going back into the window for depth.
                 let _ = facing;
                 let to_cam = (cam.translation - at).normalize_or(Vec3::Z);
-                *t = Transform::from_translation(at).with_rotation(Quat::from_rotation_arc(Vec3::Z, to_cam)).with_scale(Vec3::splat(size * 1.8 * (0.35 + 0.65 * open)));
+                let layer = w.2 as f32;
+                let depth = size * 0.35 * layer;
+                let scale = size * 1.9 * (0.35 + 0.65 * open) * (1.0 - layer * 0.22);
+                let roll = Quat::from_axis_angle(to_cam, layer * 1.9);
+                *t = Transform::from_translation(at - to_cam * depth).with_rotation(roll * Quat::from_rotation_arc(Vec3::Z, to_cam)).with_scale(Vec3::splat(scale));
                 if let Some(m) = mats.get_mut(&w.1) {
-                    m.params.mode = Vec4::new(crate::fx::TRAVEL_WINDOW, bright, 1.0, open);
+                    let rate = m.params.mode.z;
+                    m.params.mode = Vec4::new(crate::fx::TRAVEL_WINDOW, bright * (1.0 - layer * 0.25), rate, open);
                 }
             }
             _ => *vis = Visibility::Hidden,
@@ -986,7 +1025,7 @@ pub fn update_tunnel(
 pub fn clear_world(
     mut commands: Commands,
     q: Query<Entity, Or<(With<RockVis>, With<ShipVis>, With<OreVis>, With<MissileVis>, With<SystemVis>)>>,
-    mut particles: Query<&mut Visibility, With<ParticleVis>>,
+    mut particles: Query<&mut Visibility, Or<(With<ParticleVis>, With<ChunkVis>)>>,
 ) {
     for e in &q {
         commands.entity(e).despawn();

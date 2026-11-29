@@ -48,6 +48,7 @@ pub struct ModelInfo {
     pub top: Vec<Option<f32>>,
     /// Stern profile: for each slice across, the rearmost point (x, height).
     #[serde(default)]
+    #[allow(dead_code)]
     pub rear: Vec<Option<[f32; 2]>>,
 }
 
@@ -57,6 +58,7 @@ pub const GRID: usize = 24;
 pub struct Shape {
     pub size: [f32; 3],
     pub top: Vec<Option<f32>>,
+    #[allow(dead_code)]
     pub rear: Vec<Option<[f32; 2]>>,
 }
 
@@ -100,11 +102,6 @@ impl Shape {
         best.1
     }
 
-    /// The stern at normalised z: (x, height), from the nearest slice that has geometry.
-    pub fn stern(&self, z: f32) -> Option<[f32; 2]> {
-        let k = (((z / self.size[2] + 0.5) * GRID as f32).floor() as i32).clamp(0, GRID as i32 - 1);
-        (0..GRID as i32).flat_map(|d| [k - d, k + d]).filter(|i| (0..GRID as i32).contains(i)).find_map(|i| self.rear[i as usize])
-    }
 }
 
 pub fn shape(hull: &str) -> Option<&'static Shape> {
@@ -142,11 +139,27 @@ pub fn mount_position(hull: &HullDef, slot: &crate::data::Slot) -> Vec3 {
 /// Engine exhaust points (ship frame) and sizes: the hull's engines, moved onto the model's
 /// stern.
 /// Engines that sit in real nozzles on the model, as (centre, radius) in the model's
-/// normalised frame. Measured from the model's stern. The BC-304 has two big round engines
-/// under the main hull's stern, two small ones beside them, and two on the back of each
-/// hangar pod; they glow warm white like on screen.
+/// normalised frame, measured from each model's stern. Only these get exhaust plumes: ships
+/// without visible engines (Ha'tak, Death Glider, Puddle Jumper, Asgard, Aurora) have none.
+/// The BC-304 has two big round engines under the main hull's stern, two small ones beside
+/// them, and two on the back of each hangar pod.
 fn model_nozzles(hull: &str) -> &'static [([f32; 3], f32)] {
     match hull {
+        // F-302: the main engine and the two nacelles.
+        "x302" => &[([-0.494, 0.026, 0.0], 0.042), ([-0.445, 0.005, 0.209], 0.026), ([-0.445, 0.005, -0.209], 0.026)],
+        // X-303: two big engines low at the stern and a row of small ones above them.
+        "x303" => &[
+            ([-0.488, -0.135, 0.069], 0.042),
+            ([-0.488, -0.135, -0.069], 0.042),
+            ([-0.478, -0.012, 0.024], 0.013),
+            ([-0.478, -0.012, -0.024], 0.013),
+            ([-0.478, -0.012, 0.072], 0.013),
+            ([-0.478, -0.012, -0.072], 0.013),
+            ([-0.478, -0.012, 0.12], 0.013),
+            ([-0.478, -0.012, -0.12], 0.013),
+        ],
+        // Al'kesh: two engines at the back of the wings.
+        "alkesh" => &[([-0.48, -0.075, 0.164], 0.045), ([-0.48, -0.075, -0.164], 0.045)],
         "x304" => &[
             ([-0.492, -0.07, 0.058], 0.019),
             ([-0.492, -0.07, -0.058], 0.019),
@@ -165,22 +178,6 @@ fn model_nozzles(hull: &str) -> &'static [([f32; 3], f32)] {
 pub fn nozzles(hull: &HullDef) -> Vec<(Vec3, f32)> {
     let Some(t) = ship_transform(hull) else { return Vec::new() };
     model_nozzles(&hull.id).iter().map(|(p, r)| (t.transform_point(Vec3::from(*p)), r * t.scale.x)).collect()
-}
-
-pub fn engine_positions(hull: &HullDef) -> Vec<(Vec3, f32)> {
-    match shape(&hull.id).zip(ship_transform(hull)) {
-        Some((sh, t)) => {
-            let s = t.scale.x;
-            hull.engines
-                .iter()
-                .filter_map(|en| {
-                    let z = (en.y - t.translation.z) / s;
-                    sh.stern(z).map(|[x, y]| (Vec3::new(t.translation.x + x * s, y * s, en.y), en.size))
-                })
-                .collect()
-        }
-        None => hull.engines.iter().map(|en| (Vec3::new(en.x, 0.0, en.y), en.size)).collect(),
-    }
 }
 
 pub fn manifest() -> &'static HashMap<String, ModelInfo> {

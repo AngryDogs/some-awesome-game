@@ -33,8 +33,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let energy = 0.55 + mist * 0.5 + streaks * 0.6;
     let grain = step(0.97, noise3(dir * 110.0 + t * 5.0)) * shield.state.w;
 
-    // Each impact: a bright golden-white glow where it struck, and a wave of light that
-    // runs out from it and all the way round the shield, fading as it goes.
+    // Each impact, like a drop hitting water: a bright splash where it struck that dies
+    // away quickly, and rings of light spreading out from it over the shield, several
+    // behind one another, fading as they spread.
     var glow = 0.0;
     var wave = 0.0;
     var heat = 0.0;
@@ -43,18 +44,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         if (h.w < 1.0) {
             let ang = acos(clamp(dot(dir, h.xyz), -1.0, 1.0));
             let fade = 1.0 - h.w;
-            let core = exp(-ang * ang / (0.05 + h.w * 0.25));
-            glow += core * fade * 3.0;
+            // The splash.
+            let core = exp(-ang * ang / (0.012 + h.w * 0.06));
+            glow += core * fade * fade * 3.5;
             heat += core * fade;
-            let front = h.w * 3.3;
-            wave += exp(-pow((ang - front) / (0.18 + h.w * 0.2), 2.0)) * fade * 1.6;
+            // The rings: the leading ring at `front`, the ones behind it fainter.
+            let front = h.w * 2.4;
+            let behind = front - ang;
+            let ringing = cos(behind * 26.0) * 0.5 + 0.5;
+            let rings = pow(ringing, 5.0) * exp(-max(behind, 0.0) * 4.0) * smoothstep(-0.02, 0.03, behind);
+            // Brighter close in, weaker as they spread and as the hit ages.
+            let spread = exp(-ang * 0.8) * fade * fade;
+            // A slight wobble so the rings aren't perfect circles.
+            let wobble = 0.85 + 0.3 * mist;
+            wave += rings * spread * wobble * 2.4;
         }
     }
     let flash = shield.state.x;
     // At rest: just a faint shimmer at the edge. Hits: glow + travelling wave + a soft
     // whole-shell flash, all shaped by the energy texture and brightest at the edges.
     let idle = level * (shield.state.y + shield.state.z * rim * (0.6 + mist * 0.6));
-    let lit = (glow + wave * (0.6 + rim) + flash * (0.15 + rim * 0.8)) * energy + grain * (wave + glow);
+    let lit = (glow + wave * (0.75 + rim * 0.8) + flash * (0.15 + rim * 0.8)) * energy + grain * (wave + glow);
     let warm = vec3<f32>(1.0, 0.86, 0.5);
     let color = mix(shield.color.rgb, warm, clamp(heat * 0.8, 0.0, 0.8));
     // Additive: Bevy blends "add" as premultiplied alpha, so alpha must be 0.

@@ -871,12 +871,54 @@ impl Sim {
         }
     }
 
+    /// An explosion: a white-hot flash, a churning fireball of several glowing puffs that
+    /// swell and cool, sparks and burning fragments flung out, chunks of wreckage, and a
+    /// thick cloud of dark smoke left drifting where it was.
     pub fn explosion(&mut self, pos: Vec3, vel: Vec3, size: f32, color: [f32; 3]) {
-        self.flash(pos, 120.0 + size * 8.0, color, 0.45);
-        self.spark(pos, vel, (12.0 + size * 0.6) as usize, 30.0, 60.0 + size * 5.0, 0.7, 5.0 + size * 0.12, color, 3.0);
-        self.spark(pos, vel, (10.0 + size * 0.4) as usize, 80.0, 180.0 + size * 6.0, 0.7, 2.0, [1.0, 0.86, 0.63], 4.0);
-        self.particles.push(Particle { pos, vel: Vec3::ZERO, life: 0.35, size: size * 0.8 + 10.0, grow: size * 2.0, color: [1.0, 0.95, 0.85], glow: 6.0, drag: 0.0 , debris: 0.0});
-        self.dust(pos, vel * 0.5, (4.0 + size * 0.15) as usize, 10.0 + size * 0.2, [0.43, 0.41, 0.39]);
+        let mut rng = rand::thread_rng();
+        let mut dir = || Vec3::new(rng.gen::<f32>() - 0.5, rng.gen::<f32>() - 0.5, rng.gen::<f32>() - 0.5).normalize_or(Vec3::Y);
+        self.flash(pos, 140.0 + size * 9.0, color, 0.6);
+        // The flash.
+        self.particles.push(Particle { pos, vel, life: 0.22, size: size * 0.7 + 10.0, grow: size * 4.0, color: [1.0, 0.95, 0.88], glow: 7.0, drag: 0.0, debris: 0.0 });
+        // The fireball.
+        let fire = (10.0 + size * 0.35).min(40.0) as usize;
+        for k in 0..fire {
+            let d = dir();
+            let hot = k % 3 == 0;
+            self.particles.push(Particle {
+                pos: pos + d * size * 0.25 * rand::random::<f32>(),
+                vel: vel + d * (15.0 + size * 0.9) * (0.4 + rand::random::<f32>()),
+                life: 0.55 + rand::random::<f32>() * 0.6,
+                size: size * (0.25 + rand::random::<f32>() * 0.3) + 4.0,
+                grow: size * 0.9,
+                color: if hot { [1.0, 0.82, 0.5] } else { [color[0], color[1] * 0.75, color[2] * 0.5] },
+                glow: if hot { 5.0 } else { 3.0 },
+                drag: 1.8,
+                debris: 0.0,
+            });
+        }
+        // Sparks and burning fragments.
+        self.spark(pos, vel, (14.0 + size * 0.5) as usize, 80.0, 220.0 + size * 6.0, 0.8, 1.6, [1.0, 0.82, 0.55], 4.0);
+        self.spark(pos, vel, (6.0 + size * 0.15) as usize, 40.0, 120.0 + size * 3.0, 1.6, 3.0, [1.0, 0.55, 0.22], 3.0);
+        // Wreckage.
+        self.debris(pos, vel, (5.0 + size * 0.2).min(30.0) as usize, 60.0 + size * 1.5, 1.2 + size * 0.04);
+        // Smoke: dark, slow, lingering, swelling as it drifts.
+        let smoke = (8.0 + size * 0.4).min(40.0) as usize;
+        for _ in 0..smoke {
+            let d = dir();
+            let shade = 0.14 + rand::random::<f32>() * 0.12;
+            self.particles.push(Particle {
+                pos: pos + d * size * 0.35 * rand::random::<f32>(),
+                vel: vel * 0.6 + d * (8.0 + size * 0.35) * rand::random::<f32>(),
+                life: 2.5 + rand::random::<f32>() * 2.5,
+                size: size * 0.3 + 6.0,
+                grow: size * 0.45 + 6.0,
+                color: [shade * 1.1, shade, shade * 0.92],
+                glow: 0.0,
+                drag: 0.9,
+                debris: 0.0,
+            });
+        }
         self.explosions.push((pos, size));
     }
 
@@ -1042,7 +1084,7 @@ impl Sim {
             self.register_city_hit(h);
         }
         for h in self.city_hits.iter_mut() {
-            h.1 += dt / 0.9;
+            h.1 += dt / 1.6;
         }
         self.city_hits.retain(|h| h.1 < 1.0);
         self.city_flash -= dt;
@@ -1080,7 +1122,7 @@ impl Sim {
             let k = (1.0 - p.drag * dt).max(0.0);
             p.vel *= k;
             p.pos += p.vel * dt;
-            p.size += p.grow * dt;
+            p.size = (p.size + p.grow * dt).max(0.1);
         }
         self.particles.retain(|p| p.life > 0.0);
         for f in self.flashes.iter_mut() {
@@ -1110,7 +1152,7 @@ impl Sim {
             s.immunity -= dt;
             s.shield_flash -= dt;
             for h in s.shield_hits.iter_mut() {
-                h.1 += dt / 0.9;
+                h.1 += dt / 1.4;
             }
             s.shield_hits.retain(|h| h.1 < 1.0);
             s.hull_flash -= dt;
@@ -1574,7 +1616,7 @@ impl Sim {
             spawned.push(r.pick_ore());
         }
         // Wear the rock down; more material comes off big rocks per hit.
-        let volume = r.radius.powi(3) - damage * (30.0 + r.radius * 6.0);
+        let volume = r.radius.powi(3) - damage * (80.0 + r.radius * r.radius * 0.3);
         r.wear += damage;
         let mut destroyed = false;
         let mut split = false;
@@ -1896,11 +1938,29 @@ impl Sim {
             if self.missiles[mi].trail <= 0.0 {
                 let m = &self.missiles[mi];
                 let (p, v, d) = (m.pos, m.vel, m.dir);
-                self.missiles[mi].trail = 0.02;
-                let color = if kind == Kind::Drone { [1.0, 0.86, 0.47] } else { [1.0, 0.59, 0.27] };
-                self.particles.push(Particle { pos: p - d * 4.0, vel: v * 0.15, life: 0.35, size: if kind == Kind::Drone { 4.0 } else { 5.0 }, grow: 0.0, color, glow: 3.0, drag: 0.0, debris: 0.0 });
-                if kind == Kind::Missile && rand::random::<f32>() < 0.5 {
-                    self.particles.push(Particle { pos: p - d * 6.0, vel: Vec3::ZERO, life: 1.2, size: 6.0, grow: 8.0, color: [0.75, 0.72, 0.7], glow: 0.0, drag: 0.0 , debris: 0.0});
+                self.missiles[mi].trail = 0.012;
+                let jitter = Vec3::new(rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5);
+                if kind == Kind::Drone {
+                    // Drones: a golden energy streak with a soft halo.
+                    self.particles.push(Particle { pos: p - d * 3.0, vel: v * 0.05, life: 0.5, size: 5.0, grow: -6.0, color: [1.0, 0.86, 0.47], glow: 4.0, drag: 0.0, debris: 0.0 });
+                    if rand::random::<f32>() < 0.4 {
+                        self.particles.push(Particle { pos: p - d * 5.0 + jitter * 3.0, vel: jitter * 10.0, life: 0.3, size: 11.0, grow: 6.0, color: [1.0, 0.7, 0.3], glow: 1.0, drag: 0.5, debris: 0.0 });
+                    }
+                } else {
+                    // Missiles: a white-hot flame at the motor and a long, swelling smoke trail.
+                    self.particles.push(Particle { pos: p - d * 4.0, vel: v * 0.3 - d * 60.0, life: 0.12, size: 4.5, grow: 0.0, color: [1.0, 0.72, 0.38], glow: 5.0, drag: 0.0, debris: 0.0 });
+                    let shade = 0.55 + rand::random::<f32>() * 0.15;
+                    self.particles.push(Particle {
+                        pos: p - d * 7.0 + jitter * 2.0,
+                        vel: v * 0.04 + jitter * 12.0,
+                        life: 1.8 + rand::random::<f32>() * 1.0,
+                        size: 3.5,
+                        grow: 11.0,
+                        color: [shade, shade * 0.97, shade * 0.94],
+                        glow: 0.0,
+                        drag: 1.4,
+                        debris: 0.0,
+                    });
                 }
             }
             // Contact or proximity fuse; the city shield stops missiles and drones from outside.
@@ -2476,6 +2536,36 @@ impl Sim {
     }
 
     fn update_gate(&mut self, dt: f32, sounds: &mut Sounds) {
+        let mut spray = None;
+        self.update_gate_state(dt, sounds, &mut spray);
+        // The kawoosh throws out spray: glowing droplets and mist bursting from the
+        // horizon, out of the front of the gate (+Z), most of it in the first moments.
+        if let Some((at, u)) = spray {
+            let mut rng = rand::thread_rng();
+            let n = if u < 0.1 { 10 } else { 3 };
+            for _ in 0..n {
+                let a = rng.gen::<f32>() * std::f32::consts::TAU;
+                let r = rng.gen::<f32>().sqrt() * GATE_INNER * 0.9;
+                let from = at + Vec3::new(a.cos() * r, a.sin() * r, 2.0);
+                let out = Vec3::new(a.cos(), a.sin(), 0.0) * rng.gen_range(20.0..120.0);
+                let forward = Vec3::Z * rng.gen_range(120.0..420.0) * (1.0 - u);
+                let droplet = rng.gen::<f32>() < 0.6;
+                self.particles.push(Particle {
+                    pos: from,
+                    vel: out + forward,
+                    life: rng.gen_range(0.6..1.4),
+                    size: if droplet { rng.gen_range(2.0..4.5) } else { rng.gen_range(8.0..18.0) },
+                    grow: if droplet { 0.0 } else { 14.0 },
+                    color: if droplet { [0.75, 0.88, 1.0] } else { [0.35, 0.55, 1.0] },
+                    glow: if droplet { 4.0 } else { 1.0 },
+                    drag: if droplet { 1.2 } else { 2.5 },
+                    debris: 0.0,
+                });
+            }
+        }
+    }
+
+    fn update_gate_state(&mut self, dt: f32, sounds: &mut Sounds, spray: &mut Option<(Vec3, f32)>) {
         let g = &mut self.gate;
         g.timer -= dt;
         match g.state {
@@ -2506,6 +2596,9 @@ impl Sim {
             }
             GateState::Kawoosh => {
                 g.kawoosh = 1.0 - (g.timer / 1.3).max(0.0);
+                if g.kawoosh < 0.5 {
+                    *spray = Some((g.pos, g.kawoosh));
+                }
                 if g.timer <= 0.0 {
                     g.state = GateState::Open;
                     g.timer = 38.0;
@@ -2558,7 +2651,7 @@ impl Sim {
         let distance = Vec3::from(a).distance(Vec3::from(b));
         let duration = (distance / (90.0 * speed)).clamp(5.0, 45.0);
         // The window opens well ahead, so the ship is seen flying into it.
-        let window = p.pos + p.forward() * (p.radius() * 5.0 + 420.0);
+        let window = p.pos + p.forward() * (p.radius() * 8.0 + 1100.0);
         let from = p.pos;
         self.transition = Some(Transition::Hyper { t: 0.0, phase: 0, target: target.to_string(), duration, distance, window, from });
         sounds.play("hyper_window", 1.0, 1.0);
@@ -2588,25 +2681,20 @@ impl Sim {
             Transition::Hyper { t, phase, target, duration, distance, window, from } => {
                 let t = t + dt;
                 if phase == 0 {
-                    // The window opens; then the ship turns into it, accelerates and is gone.
+                    // The window opens ahead; the ship swings out on a wide arc and flies
+                    // into it, slowly at first and faster and faster at the end.
+                    let (pos, dir, speed, done) = hyper_path(from, window, t);
                     let p = self.player_mut();
-                    let to = (window - p.pos).normalize_or(p.forward());
-                    let want = Quat::from_rotation_arc(Vec3::X, to);
-                    p.rot = p.rot.slerp(want, (dt * 2.0).min(1.0)).normalize();
+                    p.pos = pos;
+                    p.vel = dir * speed;
                     p.ang = Vec3::ZERO;
-                    p.pos += p.vel * dt;
-                    if t > 1.4 {
-                        let speed = p.vel.dot(to).max(0.0) + 1400.0 * dt;
-                        p.vel = to * speed;
-                        p.thrust_level = 1.0;
-                        if p.pos.distance(window) < p.radius() + 40.0 || t > 5.5 {
-                            p.hidden = true;
-                            p.vel = Vec3::ZERO;
-                            self.transition = Some(Transition::Hyper { t: 0.0, phase: 1, target, duration, distance, window, from });
-                            return;
-                        }
-                    } else {
-                        p.vel *= (1.0 - dt * 2.0).max(0.0);
+                    p.rot = p.rot.slerp(Quat::from_rotation_arc(Vec3::X, dir), (dt * 4.0).min(1.0)).normalize();
+                    p.thrust_level = if t > HYPER_ARC_START { 1.0 } else { 0.3 };
+                    if done || p.pos.distance(window) < p.radius() * 0.5 + 20.0 {
+                        p.hidden = true;
+                        p.vel = Vec3::ZERO;
+                        self.transition = Some(Transition::Hyper { t: 0.0, phase: 1, target, duration, distance, window, from });
+                        return;
                     }
                     self.transition = Some(Transition::Hyper { t, phase, target, duration, distance, window, from });
                 } else if t >= duration {
@@ -2701,6 +2789,30 @@ pub fn segment_sphere(a: Vec3, b: Vec3, c: Vec3, r: f32) -> Option<f32> {
 }
 
 /// Small deterministic generator for sector contents (same field every visit).
+/// When the ship starts its run into the hyperspace window, and how long the run takes.
+pub const HYPER_ARC_START: f32 = 1.4;
+pub const HYPER_ARC_TIME: f32 = 6.0;
+
+/// The ship's path into a hyperspace window: a wide arc from where it was to the window.
+/// Returns position, heading, speed, and whether it has arrived.
+pub fn hyper_path(from: Vec3, window: Vec3, t: f32) -> (Vec3, Vec3, f32, bool) {
+    let d = window - from;
+    let len = d.length().max(1.0);
+    let fwd = d / len;
+    let side = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(fwd).normalize_or(Vec3::Y);
+    // Swings out to the side away from the camera, a little up, then in.
+    let c = from + d * 0.45 - side * len * 0.42 + up * len * 0.08;
+    let s = ((t - HYPER_ARC_START) / HYPER_ARC_TIME).clamp(0.0, 1.0);
+    // Eases in: a slow start, fastest at the end.
+    let e = s * s * (1.6 - 0.6 * s);
+    let de = (2.0 * s * 1.6 - 1.8 * s * s) / HYPER_ARC_TIME;
+    let pos = from * (1.0 - e) * (1.0 - e) + c * 2.0 * e * (1.0 - e) + window * e * e;
+    let tangent = (c - from) * 2.0 * (1.0 - e) + (window - c) * 2.0 * e;
+    let dir = tangent.normalize_or(fwd);
+    (pos, dir, tangent.length() * de, s >= 1.0)
+}
+
 pub struct SeededRng(u32);
 
 impl SeededRng {
@@ -2944,5 +3056,22 @@ mod tests {
         empty.dormant.clear();
         empty.update_field(Vec3::new(30_000.0, 0.0, 30_000.0));
         assert!(empty.rocks.is_empty());
+    }
+
+    #[test]
+    fn hyper_path_arcs_into_the_window() {
+        let from = Vec3::new(100.0, 0.0, 0.0);
+        let window = Vec3::new(2100.0, 0.0, 0.0);
+        let (start, _, _, _) = hyper_path(from, window, 0.0);
+        assert!(start.distance(from) < 1.0);
+        // Halfway through the run it is well off the straight line.
+        let (mid, _, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME * 0.5);
+        assert!(!done && mid.z.abs() > 150.0, "arcs out: {mid:?}");
+        // Faster at the end than at the start.
+        let (_, _, early, _) = hyper_path(from, window, HYPER_ARC_START + 0.5);
+        let (_, _, late, _) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME - 0.5);
+        assert!(late > early * 3.0, "speeds up: {early} -> {late}");
+        let (end, dir, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME);
+        assert!(done && end.distance(window) < 1.0 && dir.x > 0.5);
     }
 }

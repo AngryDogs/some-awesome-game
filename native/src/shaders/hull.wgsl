@@ -120,10 +120,10 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
         // Darker nose cone, dark metal engine section, a slightly darker underside.
         let nose = smoothstep(0.38, 0.42, q.x);
         out.color = mix(out.color, hull.accent.rgb * 0.75, nose);
-        let engine = smoothstep(-0.3, -0.34, q.x);
+        let engine = (1.0 - smoothstep(-0.34, -0.3, q.x));
         out.color = mix(out.color, hull.accent.rgb * mix(0.55, 0.75, fbm3(q * 40.0)), engine);
         out.rough = mix(out.rough, 0.35, engine);
-        out.color *= mix(1.0, 0.9, smoothstep(0.0, -0.1, q.y));
+        out.color *= mix(1.0, 0.9, (1.0 - smoothstep(-0.1, 0.0, q.y)));
     } else if (style == 1) {
         // Puddle Jumper: smooth panels, with dark grooves along the hull that step.
         let seams = line(big.edge, seam_w * 0.8, aa) * 0.6;

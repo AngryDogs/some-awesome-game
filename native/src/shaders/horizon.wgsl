@@ -62,7 +62,7 @@ fn puddle_height(p: vec2<f32>, t: f32) -> f32 {
     let flow = sin(r * 24.0 + t * 3.0 + sin(a * 3.0 + t * 0.7) * 0.6) * (0.35 + 0.65 * r);
     let cross = sin(r * 13.0 + t * 1.7 - a * 2.0) * 0.4;
     let wobble = (noise(p / R * 3.0 + vec2<f32>(t * 0.3, -t * 0.2)) - 0.5) * 1.2;
-    let edge = smoothstep(1.0, 0.92, r);
+    let edge = (1.0 - smoothstep(0.92, 1.0, r));
     return bowl + horizon.shape.z * (1.0 + unrest * 2.5) * (flow + cross + wobble) * edge;
 }
 
@@ -84,7 +84,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         // Kawoosh: the surface boils outward in big lumps that churn as it pours out.
         let q = vec2<f32>(vertex.uv.x * 9.0, vertex.uv.y * 5.0 - t * 2.4);
         let lump = fbm(q) - 0.45;
-        p = p + n * lump * 0.32 * (1.0 - vertex.uv.y * 0.5);
+        let churn = fbm(q * 2.3 + vec2<f32>(t * 0.7, 0.0)) - 0.5;
+        p = p + n * (lump * 0.5 + churn * 0.22) * (1.0 - vertex.uv.y * 0.4);
     }
     let world_from_local = get_world_from_local(vertex.instance_index);
     out.world_position = mesh_position_local_to_world(world_from_local, vec4<f32>(p, 1.0));

@@ -72,7 +72,7 @@ pub fn drive(
     };
     let center = window.iter().next().map(|w| Vec2::new(w.width() / 2.0, w.height() / 2.0)).unwrap_or(Vec2::new(800.0, 450.0));
     // (time to wait before this step, action)
-    let wait = [3.0, 1.0, 5.0, 1.0, 1.6, 4.0, 5.0, 2.0, 2.0, 1.0, 1.5, 3.0, 3.0, 3.0, 1.0, 2.0, 1.0, 3.0, 5.0, 4.0, 1.0, 4.0, 1.0, 4.0, 1.0, 1.6, 1.8, 4.0, 2.0];
+    let wait = [3.0, 1.0, 5.0, 1.0, 1.6, 4.0, 5.0, 2.0, 2.0, 1.0, 1.5, 3.0, 3.0, 3.0, 1.0, 2.0, 1.0, 3.0, 5.0, 4.0, 1.0, 4.0, 1.0, 4.0, 1.0, 2.0, 3.2, 6.0, 2.0];
     // The ship's dialer with an address keyed in: shoot it, then dial.
     if script.dialer_frames > 0 {
         script.dialer_frames -= 1;
