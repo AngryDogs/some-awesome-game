@@ -114,16 +114,16 @@ Stargate, or by hyperdrive on the bigger ships.
 | Mouse | Swing the camera around the ship; guns, turrets and missiles aim at the crosshair in the middle (the ship is flown with the keyboard) |
 | Left mouse | Fire guns |
 | Right mouse / Shift | Missiles and drones |
-| W / S | Thrust / reverse |
+| Q / E | Speed up / slow down (the ship holds the speed you set) |
+| W / S (Up / Down arrows) | Nose up / down |
 | A / D | Turn left / right |
-| Up / Down arrows | Nose up / down |
-| Q / E | Roll left / right |
-| Left / Right arrows | Strafe |
-| R / F (Space / Ctrl) | Up / down |
+| Left / Right arrows | Roll |
+| R / F (Space / Ctrl) | Move up / down |
+| Z / C | Slide left / right |
 | X | Stabilizer on/off |
 | H | Shields up/down (lower them to collect ore with the tractor) |
 | T | Target mode: ships, asteroids or both (needs a guidance module) |
-| C | Turret auto-targeting on/off |
+| Y | Turret auto-targeting on/off |
 | 1-6 | Switch weapon groups on/off |
 | V / middle click / mouse wheel | Camera back behind the ship / zoom |
 | G | Use the DHD next to the Stargate. Press G again to close the gate. |

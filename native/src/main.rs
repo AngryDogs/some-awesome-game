@@ -230,11 +230,14 @@ fn flight_input(
         let n = neg.iter().any(|k| keys.pressed(*k)) as i32 as f32;
         p - n
     };
-    c.thrust = axis(&[KeyCode::KeyW], &[KeyCode::KeyS]) + test.thrust;
+    // Q / E: throttle up / down. The ship then moves along its own axes: forward at the set
+    // speed, up/down (R/F) and sideways (Z/C).
+    c.throttle = axis(&[KeyCode::KeyQ], &[KeyCode::KeyE]);
+    c.thrust = test.thrust;
     c.yaw = axis(&[KeyCode::KeyD], &[KeyCode::KeyA]);
-    c.pitch = axis(&[KeyCode::ArrowUp], &[KeyCode::ArrowDown]);
-    c.roll = axis(&[KeyCode::KeyE], &[KeyCode::KeyQ]);
-    c.strafe = axis(&[KeyCode::ArrowRight], &[KeyCode::ArrowLeft]);
+    c.pitch = axis(&[KeyCode::KeyW, KeyCode::ArrowUp], &[KeyCode::KeyS, KeyCode::ArrowDown]);
+    c.roll = axis(&[KeyCode::ArrowRight], &[KeyCode::ArrowLeft]);
+    c.strafe = axis(&[KeyCode::KeyC], &[KeyCode::KeyZ]);
     c.lift = axis(&[KeyCode::KeyR, KeyCode::Space], &[KeyCode::KeyF, KeyCode::ControlLeft]);
     c.fire = buttons.pressed(MouseButton::Left) || test.fire;
     c.missiles = buttons.pressed(MouseButton::Right) || keys.pressed(KeyCode::ShiftLeft) || test.missiles;
@@ -255,7 +258,7 @@ fn flight_input(
     if keys.just_pressed(KeyCode::KeyT) {
         sim.cycle_targets(&mut sounds);
     }
-    if keys.just_pressed(KeyCode::KeyC) {
+    if keys.just_pressed(KeyCode::KeyY) {
         let on = {
             let p = sim.player_mut();
             p.auto_target = !p.auto_target;

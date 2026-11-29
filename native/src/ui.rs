@@ -156,13 +156,14 @@ fn full_screen(dim: f32) -> (Node, BackgroundColor) {
 
 pub const CONTROLS: &str = "\
 Keyboard flies the ship; the mouse swings the camera round it and aims.
-W / S            thrust / reverse          A / D        turn left / right
-Up / Down        nose up / down            Q / E        roll left / right
-Left / Right     strafe                    R / F  (Space / Ctrl)   up / down
+Q / E            speed up / slow down (the set speed holds)
+W / S  (Up / Down)   nose up / down        A / D        turn left / right
+Left / Right     roll                      R / F  (Space / Ctrl)   move up / down
+Z / C            slide left / right
 Mouse            look around the ship; the guns aim at the crosshair. V / middle click: view behind
 Left mouse       fire guns        Right mouse / Shift   missiles & drones
 X  stabilizer on/off    H  shields up/down    T  target mode (needs guidance)
-C  turret auto-targeting    1 - 6  weapon groups on/off    Wheel  zoom
+Y  turret auto-targeting    1 - 6  weapon groups on/off    Wheel  zoom
 G  use the DHD (near the Stargate)    M  hyperdrive star map    B  dock at Atlantis
 Esc  pause    F1  controls    F11  fullscreen
 

@@ -107,6 +107,8 @@ pub enum Target {
 #[derive(Clone, Debug, Default)]
 pub struct Controls {
     pub thrust: f32,
+    /// The player's throttle lever: +1 pushes it up (Q), -1 pulls it back (E).
+    pub throttle: f32,
     pub strafe: f32,
     pub lift: f32,
     pub pitch: f32,
@@ -545,6 +547,8 @@ pub struct Sim {
     pub tractor_count: usize,
     pub can_dock: bool,
     pub near_dhd: bool,
+    /// The player's set speed, as a fraction of top speed (negative: backing up).
+    pub throttle: f32,
     pub controls: Controls,
     pub seed: u32,
     dormant: HashMap<(i32, i32, i32), Vec<Rock>>,
@@ -566,7 +570,7 @@ impl Sim {
             next_id: ((rand::random::<u32>() as u64) << 20) + 100, system: "lantea".into(), time: 0.0, ships: vec![ship], rocks: vec![], ores: vec![], bullets: vec![],
             missiles: vec![], particles: vec![], floats: vec![], gate: Gate::new(Vec3::ZERO), dhd_pos: Vec3::ZERO, station: None, city_hits: Vec::new(), city_flash: 0.0,
             transition: None, banner: String::new(), banner_timer: 0.0, enemy_timer: 25.0, field_timer: 0.0, game_over_timer: 0.0,
-            tractor_count: 0, can_dock: false, near_dhd: false, controls: Controls::default(), seed: profile.seed,
+            tractor_count: 0, can_dock: false, near_dhd: false, controls: Controls::default(), throttle: 0.0, seed: profile.seed,
             dormant: HashMap::new(), seen: HashSet::new(), active: HashSet::new(), hold_full_warned: false, system_changed: true,
             explosions: vec![],
             exit_window: None,
@@ -597,6 +601,7 @@ impl Sim {
 
     pub fn enter_system(&mut self, id: &str, how: Option<&str>) {
         let sys = data().system(id);
+        self.throttle = 0.0;
         self.system = sys.id.clone();
         self.rocks.clear();
         self.ores.clear();
@@ -907,6 +912,17 @@ impl Sim {
         let jumping = matches!(self.transition, Some(Transition::Hyper { phase: 0, .. }));
         if !in_tunnel && !jumping {
             let mut controls = self.controls.clone();
+            // Throttle: Q/E move the lever; the engines then hold that speed along the nose
+            // (with the stabilizer, sideways drift is cancelled, so the ship goes where it
+            // points).
+            self.throttle = (self.throttle + controls.throttle * dt * 0.5).clamp(-0.3, 1.0);
+            if controls.throttle == 0.0 && self.throttle.abs() < 0.02 {
+                self.throttle = 0.0;
+            }
+            let p = self.player();
+            let forward_speed = p.vel.dot(p.forward());
+            let want = self.throttle * MAX_SPEED * 0.9;
+            controls.thrust = (controls.thrust + (want - forward_speed) / 25.0).clamp(-1.0, 1.0);
             if self.transition.is_some() {
                 controls.fire = false;
                 controls.missiles = false;
@@ -2620,5 +2636,39 @@ mod tests {
         assert!(dir.x < -0.9, "hit on the side it came from: {dir:?}");
         // The outgoing shot is still flying, well outside the bubble now.
         assert!(sim.bullets.iter().any(|b| !b.dead && b.pos.z > st.z + CITY_SHIELD), "shots from inside fly out");
+    }
+
+    #[test]
+    fn throttle_holds_speed_along_the_nose() {
+        let profile = Profile::default();
+        let mut sim = Sim::new(&profile);
+        let mut sounds = Sounds::default();
+        let mut p2 = profile.clone();
+        sim.ships.truncate(1);
+        let mut run = |sim: &mut Sim, frames: usize, c: Controls| {
+            for _ in 0..frames {
+                sim.controls = c.clone();
+                sim.rocks.clear();
+                sim.step(1.0 / 60.0, &mut p2, &mut sounds);
+            }
+        };
+        // Push the throttle up for a second, let go, and coast at the set speed.
+        run(&mut sim, 60, Controls { throttle: 1.0, ..Default::default() });
+        assert!(sim.throttle > 0.4, "throttle {}", sim.throttle);
+        run(&mut sim, 600, Controls::default());
+        let p = sim.player();
+        let speed = p.vel.dot(p.forward());
+        println!("throttle {} speed {speed}", sim.throttle);
+        assert!((speed - sim.throttle * MAX_SPEED * 0.9).abs() < 25.0, "holds the set speed: {speed}");
+        // Turn for a while: the ship keeps flying where its nose points.
+        run(&mut sim, 120, Controls { yaw: 1.0, ..Default::default() });
+        run(&mut sim, 120, Controls::default());
+        let p = sim.player();
+        let along = p.vel.normalize().dot(p.forward());
+        assert!(along > 0.95, "velocity follows the nose: {along}");
+        // Pull the throttle right back: the ship comes to a stop and backs up a little.
+        run(&mut sim, 240, Controls { throttle: -1.0, ..Default::default() });
+        run(&mut sim, 600, Controls::default());
+        assert!(sim.player().vel.dot(sim.player().forward()) < 0.0);
     }
 }

@@ -255,8 +255,8 @@ pub fn update_hud(
     let sys = data().system(&sim.system);
     for mut t in &mut texts.p2() {
         t.0 = format!(
-            "{}  ({})\nSpeed {:.0}\nCargo {} / {}   value {:.0} cr\nCredits {:.0}",
-            sys.name, sys.galaxy, p.vel.length(), profile.cargo_used(), p.stats.cargo, profile.cargo_value(), profile.credits
+            "{}  ({})\nSpeed {:.0}   throttle {:.0}%\nCargo {} / {}   value {:.0} cr\nCredits {:.0}",
+            sys.name, sys.galaxy, p.vel.length(), sim.throttle * 100.0, profile.cargo_used(), p.stats.cargo, profile.cargo_value(), profile.credits
         );
     }
     for mut t in &mut texts.p3() {
