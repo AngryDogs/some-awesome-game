@@ -156,7 +156,8 @@ pub fn setup_art(
     let rock_params = |tint: [f32; 3], ore: [f32; 3], amount: f32| crate::fx::RockParams {
         base: Vec4::new(tint[0], tint[1], tint[2], 0.92),
         ore: Vec4::new(ore[0], ore[1], ore[2], amount),
-        extra: Vec4::new(2.2, 1.0, 1.0, 0.0),
+        // A faint glow in the ore veins.
+        extra: Vec4::new(0.3, 1.0, 1.0, 0.0),
     };
     let mut rock_mats = HashMap::new();
     rock_mats.insert("rock".to_string(), rock_materials.add(crate::fx::rock_material(rock_params(crate::sim::rock_tint(&[]), [0.0; 3], 0.0))));

@@ -56,11 +56,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let speck = step(0.985, noise3(p * 18.0)) * rock.ore.a;
     let ore = max(vein, speck);
     color = mix(color, rock.ore.rgb, ore);
+#ifdef VERTEX_COLORS
+    // Freshly broken faces (where chunks were cut out) are marked darker.
+    color *= in.color.rgb;
+#endif
 
     pbr_input.material.base_color = vec4<f32>(color, 1.0);
     pbr_input.material.perceptual_roughness = clamp(rock.base.a - ore * 0.45, 0.2, 1.0);
     pbr_input.material.metallic = ore * 0.6;
-    pbr_input.material.emissive = vec4<f32>(rock.ore.rgb * ore * rock.extra.x, 1.0);
+    // Alpha 0: not dimmed by the camera exposure.
+    pbr_input.material.emissive = vec4<f32>(rock.ore.rgb * ore * rock.extra.x, 0.0);
 
     let height = crater * 1.2 - crack * 0.8 + grit * 0.25 + vein * 0.2;
     pbr_input.N = bump_normal(pbr_input.N, world, height, 0.9);

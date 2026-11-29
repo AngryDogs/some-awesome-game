@@ -266,10 +266,12 @@ pub fn hull_plating(hull: &HullDef) -> Plating {
         // Grey-olive skin, dark grooves.
         "jumper" => (1.0, [0.36, 0.36, 0.31], [0.12, 0.12, 0.1], 0.5, 0.15, 1.4, 0.4, cold, 0.0),
         // Weathered dark naval grey with lighter plates, cold-white windows.
-        "x303" => (2.0, [0.22, 0.23, 0.24], [0.33, 0.34, 0.35], 0.7, 0.1, 5.0, 0.5, cold, 0.3),
+        "x303" => (2.0, [0.22, 0.23, 0.24], [0.33, 0.34, 0.35], 0.7, 0.1, 5.0, 0.5, cold, 0.5),
         // Gunmetal with rust-brown plating, a few warm lights.
-        "aurora" => (3.0, [0.25, 0.25, 0.26], [0.42, 0.24, 0.15], 0.6, 0.2, 5.5, 0.6, warm, 0.08),
+        "aurora" => (3.0, [0.24, 0.24, 0.25], [0.3, 0.19, 0.15], 0.6, 0.2, 5.5, 0.6, warm, 0.08),
         // Smooth silver.
+        // Al'kesh: its own texture, with rows of warm amber windows added.
+        "alkesh" => (5.0, [1.0, 1.0, 1.0], [1.0, 1.0, 1.0], 0.5, 0.5, 5.0, 0.0, [1.0, 0.68, 0.32], 0.55),
         // Asgard: even dark charcoal, finely etched, tiny white lights; lighter grey pillars.
         "asgard" => (4.0, [0.1, 0.105, 0.115], [0.21, 0.215, 0.225], 0.75, 0.15, 6.0, 0.6, [0.85, 0.93, 1.0], 0.5),
         _ => {
@@ -330,12 +332,28 @@ pub fn fix_new_parts(
     for (e, mat, mat_name) in &new_meshes {
         if let Some((root, plating)) = ancestor(e, &parents, &platings) {
             let untextured = mats.get(&mat.0).is_some_and(|m| m.base_color_texture.is_none());
+            let windows_only = plating.0.shape.y > 4.5;
             if untextured {
                 let handle = painted
                     .entry(root.to_bits())
                     .or_insert_with(|| hull_mats.add(crate::fx::hull_material(plating.0)))
                     .clone();
                 commands.entity(e).remove::<MeshMaterial3d<StandardMaterial>>().insert(MeshMaterial3d(handle));
+            } else if windows_only {
+                // A textured model that gets lit windows: its own material, plus the windows.
+                if let Some(base) = mats.get(&mat.0) {
+                    let key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (root.to_bits(), mat.0.id()).hash(&mut h);
+                        h.finish()
+                    };
+                    let handle = painted
+                        .entry(key)
+                        .or_insert_with(|| hull_mats.add(crate::fx::HullMaterial { base: base.clone(), extension: crate::fx::HullExt { params: plating.0 } }))
+                        .clone();
+                    commands.entity(e).remove::<MeshMaterial3d<StandardMaterial>>().insert(MeshMaterial3d(handle));
+                }
             }
         }
         if mat_name.is_some_and(|n| n.0.starts_with("ChevronLight")) && ancestor(e, &parents, &gates).is_some() {

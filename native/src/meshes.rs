@@ -546,6 +546,8 @@ pub fn cut_rock(base: &Mesh, cuts: &[Vec4]) -> Mesh {
     }
     let mut mesh = base.clone();
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos.iter().map(|p| p.to_array()).collect::<Vec<_>>());
+    // Broken faces: darker, rawer stone.
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, faces.iter().map(|f| if f.is_some() { [0.55, 0.52, 0.5, 1.0] } else { [1.0; 4] }).collect::<Vec<_>>());
     mesh.compute_smooth_normals();
     if let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(normals)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) {
         for (n, face) in normals.iter_mut().zip(&faces) {

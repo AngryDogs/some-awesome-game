@@ -222,13 +222,14 @@ fn rnd(i: u32, salt: u32) -> f32 {
     (h & 0xFFFF) as f32 / 65535.0
 }
 
-/// The Aurora-class battleship, after stills of the Aurora and the Orion: a long, boxy,
-/// slab-sided hull built up in stepped decks and crowded with blocks and fittings; a blunt
-/// octagonal head at the bow with the bridge on top and a rust-brown plate beneath; a long
-/// sensor ridge on the dorsal deck; drone launchers along the flanks; and at the stern a
-/// tall block with swept tail wings, a dorsal fin, and warm white rectangular engines along
-/// the wings' trailing edges. Dark gunmetal with rust-brown plating (painted by the hull
-/// shader).
+/// The Aurora-class battleship, after stills and a top-down render of the Aurora and the
+/// Orion: a long slab-sided hull about an eighth as wide as it is long, built up in
+/// stepped decks with a wider raised block amidships and one long pod low on the
+/// starboard side; a blunt, faceted head at the bow with a rust-brown plate under it; small
+/// swept fins a quarter of the way along; at the stern, big fins angled up and out in a V
+/// with rust-brown inner faces; thin spikes and antennas all over the decks and flanks; and
+/// warm white rectangular engines at the stern. Dark gunmetal patched with rust (painted
+/// by the hull shader).
 fn aurora() -> ProcShip {
     use crate::meshes::MeshBuilder;
     let mut hull = MeshBuilder::default();
@@ -236,102 +237,86 @@ fn aurora() -> ProcShip {
     let mut glow = MeshBuilder::default();
     let w = [1.0; 4];
 
-    // Main hull: stern block, long body, blunt octagonal head.
-    block(&mut hull, &[(-0.5, 0.058, 0.052, 0.01, 0.0), (-0.44, 0.078, 0.066, 0.01, 0.0), (-0.36, 0.076, 0.06, 0.0, 0.0)], 0.35, w);
-    block(&mut hull, &[(-0.36, 0.074, 0.058, 0.0, 0.0), (-0.1, 0.072, 0.056, 0.0, 0.0), (0.2, 0.066, 0.051, 0.0, 0.0), (0.33, 0.068, 0.054, 0.0, 0.0)], 0.3, w);
-    block(&mut hull, &[(0.33, 0.084, 0.066, 0.004, 0.0), (0.44, 0.088, 0.07, 0.004, 0.0), (0.478, 0.076, 0.06, 0.0, 0.0), (0.5, 0.05, 0.042, -0.004, 0.0)], 0.42, w);
-    // Rust-brown plate under the head, and the bridge on top of it.
-    block(&mut accent, &[(0.37, 0.06, 0.012, -0.072, 0.0), (0.47, 0.05, 0.01, -0.068, 0.0)], 0.3, w);
-    cube(&mut hull, Vec3::new(0.405, 0.077, 0.0), Vec3::new(0.04, 0.012, 0.05), 0.4, w);
-    cube(&mut hull, Vec3::new(0.415, 0.092, 0.0), Vec3::new(0.022, 0.006, 0.028), 0.4, w);
-    for k in 0..6 {
-        let z = -0.04 + k as f32 * 0.016;
-        cube(&mut glow, Vec3::new(0.4455, 0.084, z), Vec3::new(0.002, 0.003, 0.005), 0.0, w);
+    // The hull, tapering to a blunt bow.
+    block(&mut hull, &[(-0.5, 0.058, 0.05, 0.0, 0.0), (-0.32, 0.068, 0.058, 0.0, 0.0), (-0.1, 0.066, 0.06, 0.0, 0.0), (0.3, 0.064, 0.056, 0.0, 0.0), (0.42, 0.058, 0.054, 0.0, 0.0)], 0.3, w);
+    // The faceted head.
+    block(&mut hull, &[(0.4, 0.064, 0.064, 0.006, 0.0), (0.455, 0.066, 0.066, 0.006, 0.0), (0.485, 0.05, 0.052, 0.0, 0.0), (0.5, 0.028, 0.03, -0.004, 0.0)], 0.48, w);
+    block(&mut accent, &[(0.38, 0.048, 0.012, -0.07, 0.0), (0.47, 0.04, 0.01, -0.066, 0.0)], 0.3, w);
+    cube(&mut hull, Vec3::new(0.43, 0.075, 0.0), Vec3::new(0.035, 0.01, 0.04), 0.45, w);
+    for k in 0..5 {
+        cube(&mut glow, Vec3::new(0.466, 0.077, -0.028 + k as f32 * 0.014), Vec3::new(0.0015, 0.003, 0.004), 0.0, w);
     }
-
-    // Stepped dorsal decks and the long sensor ridge.
-    cube(&mut hull, Vec3::new(-0.02, 0.064, 0.0), Vec3::new(0.3, 0.012, 0.052), 0.35, w);
-    cube(&mut hull, Vec3::new(-0.08, 0.083, -0.006), Vec3::new(0.18, 0.009, 0.034), 0.35, w);
-    cube(&mut hull, Vec3::new(0.13, 0.083, 0.04), Vec3::new(0.17, 0.008, 0.011), 0.4, w);
-    cube(&mut hull, Vec3::new(0.13, 0.093, 0.04), Vec3::new(0.15, 0.003, 0.006), 0.4, w);
-    // Deck fittings: raised boxes, a dome, short masts.
-    for k in 0..14u32 {
-        let x = -0.3 + rnd(k, 1) * 0.55;
-        let z = (rnd(k, 2) - 0.5) * 0.08;
-        let h = 0.004 + rnd(k, 3) * 0.008;
-        cube(&mut hull, Vec3::new(x, 0.078 + h, z), Vec3::new(0.008 + rnd(k, 4) * 0.018, h, 0.006 + rnd(k, 5) * 0.01), 0.3, w);
-    }
-    block(&mut hull, &[(-0.03, 0.001, 0.001, 0.092, -0.02), (-0.015, 0.012, 0.01, 0.094, -0.02), (0.0, 0.012, 0.01, 0.094, -0.02), (0.015, 0.001, 0.001, 0.092, -0.02)], 0.5, w);
-    for (x, z, h) in [(-0.22, 0.03, 0.05), (-0.2, 0.036, 0.038), (-0.18, 0.03, 0.03)] {
-        cube(&mut hull, Vec3::new(x, 0.092 + h * 0.5, z), Vec3::new(0.0015, h * 0.5, 0.0015), 0.0, w);
-    }
-
-    // Flanks: rows of blocks of different sizes, some in rust-brown plating, with the drone
-    // launchers (dark slots) between them.
+    // Stepped decks; the wider raised block amidships.
+    cube(&mut hull, Vec3::new(0.0, 0.066, 0.0), Vec3::new(0.32, 0.01, 0.05), 0.35, w);
+    cube(&mut hull, Vec3::new(-0.06, 0.083, -0.004), Vec3::new(0.17, 0.008, 0.036), 0.35, w);
+    cube(&mut hull, Vec3::new(0.011, 0.0, 0.0), Vec3::new(0.1, 0.07, 0.084), 0.32, w);
+    cube(&mut hull, Vec3::new(0.011, 0.075, 0.0), Vec3::new(0.085, 0.008, 0.07), 0.4, w);
+    cube(&mut hull, Vec3::new(0.24, 0.077, 0.0), Vec3::new(0.05, 0.012, 0.03), 0.35, w);
+    // The starboard pod and a smaller bulge to port.
+    block(&mut hull, &[(-0.09, 0.004, 0.004, -0.02, 0.118), (-0.07, 0.034, 0.03, -0.02, 0.118), (0.23, 0.034, 0.03, -0.02, 0.118), (0.26, 0.004, 0.004, -0.02, 0.118)], 0.4, w);
+    cube(&mut accent, Vec3::new(0.08, -0.02, 0.153), Vec3::new(0.12, 0.012, 0.002), 0.2, w);
+    cube(&mut hull, Vec3::new(0.23, 0.01, -0.074), Vec3::new(0.06, 0.03, 0.012), 0.35, w);
+    // Keel.
+    cube(&mut hull, Vec3::new(-0.02, -0.066, 0.0), Vec3::new(0.3, 0.01, 0.042), 0.35, w);
+    // Flanks: blocks of different sizes, some rust-brown, with drone ports between.
     for side in [1.0f32, -1.0] {
-        let mut x = -0.34;
+        let mut x = -0.32;
         let mut k = if side > 0.0 { 0u32 } else { 50 };
-        while x < 0.3 {
-            let len = 0.03 + rnd(k, 7) * 0.05;
-            let out = 0.006 + rnd(k, 8) * 0.012;
-            let yc = -0.03 + rnd(k, 9) * 0.05;
-            let hh = 0.012 + rnd(k, 10) * 0.018;
-            let target = if rnd(k, 11) < 0.22 { &mut accent } else { &mut hull };
-            cube(target, Vec3::new(x + len * 0.5, yc, side * (0.07 + out * 0.5)), Vec3::new(len * 0.45, hh, out * 0.5 + 0.004), 0.35, w);
-            if rnd(k, 12) < 0.5 {
-                // Drone launch tubes: a short row of dark round-ish ports.
-                for t in 0..3 {
-                    let tx = x + 0.008 + t as f32 * 0.009;
-                    cube(&mut accent, Vec3::new(tx, -0.042, side * 0.0745), Vec3::new(0.0035, 0.0035, 0.002), 0.5, w);
-                }
+        while x < 0.38 {
+            let len = 0.025 + rnd(k, 7) * 0.045;
+            let in_pod = side > 0.0 && x > -0.1 && x < 0.27;
+            let out = 0.005 + rnd(k, 8) * 0.01;
+            let yc = -0.03 + rnd(k, 9) * 0.06;
+            let hh = 0.01 + rnd(k, 10) * 0.016;
+            if !in_pod && !(x > -0.1 && x < 0.12) {
+                let target = if rnd(k, 11) < 0.3 { &mut accent } else { &mut hull };
+                cube(target, Vec3::new(x + len * 0.5, yc, side * (0.066 + out * 0.5)), Vec3::new(len * 0.45, hh, out * 0.5 + 0.003), 0.35, w);
             }
-            x += len + 0.004 + rnd(k, 13) * 0.01;
+            x += len + 0.004 + rnd(k, 13) * 0.008;
             k += 1;
         }
     }
-    // Belly: a long keel with blocks.
-    cube(&mut hull, Vec3::new(-0.04, -0.064, 0.0), Vec3::new(0.29, 0.01, 0.045), 0.35, w);
-    for k in 0..10u32 {
-        let x = -0.3 + rnd(k, 21) * 0.55;
-        let z = (rnd(k, 22) - 0.5) * 0.07;
-        cube(&mut hull, Vec3::new(x, -0.076, z), Vec3::new(0.01 + rnd(k, 23) * 0.02, 0.005, 0.006 + rnd(k, 24) * 0.01), 0.3, w);
+    // Spikes and antennas on the decks and flanks.
+    for k in 0..36u32 {
+        let x = -0.34 + rnd(k, 61) * 0.74;
+        let top = rnd(k, 62) < 0.6;
+        let len = 0.012 + rnd(k, 63) * 0.03;
+        if top {
+            let z = (rnd(k, 64) - 0.5) * 0.1;
+            cube(&mut hull, Vec3::new(x, 0.078 + len * 0.5, z), Vec3::new(0.0012, len * 0.5, 0.0012), 0.0, w);
+        } else {
+            let side = if rnd(k, 65) < 0.5 { 1.0 } else { -1.0 };
+            let y = (rnd(k, 66) - 0.5) * 0.08;
+            cube(&mut hull, Vec3::new(x, y, side * (0.072 + len * 0.5)), Vec3::new(0.0012, 0.0012, len * 0.5), 0.0, w);
+        }
     }
-
-    // Stern: swept tail wings angled up and out, a tall dorsal fin, a small ventral fin.
-    let dihedral = 0.32f32;
+    // Small swept fins a quarter of the way along, above and below.
+    for (y, z) in [(0.05f32, 1.0f32), (0.05, -1.0), (-0.04, 1.0), (-0.04, -1.0)] {
+        plate(&mut accent, &[Vec3::new(-0.16, y, z * 0.066), Vec3::new(-0.2, y + y.signum() * 0.02, z * 0.1), Vec3::new(-0.225, y + y.signum() * 0.02, z * 0.1), Vec3::new(-0.21, y, z * 0.066)], 0.006, w);
+    }
+    // The stern: big fins in a V, up and out, rust on their inner faces, an armoured block
+    // and engines along their trailing edges.
     for side in [1.0f32, -1.0] {
-        let root_y = 0.02;
-        let tip_z = 0.2;
-        let tip_y = root_y + (tip_z - 0.07) * dihedral;
-        let outline = [
-            Vec3::new(-0.36, root_y, side * 0.07),
-            Vec3::new(-0.45, tip_y, side * tip_z),
-            Vec3::new(-0.53, tip_y, side * tip_z),
-            Vec3::new(-0.49, root_y, side * 0.07),
-        ];
-        plate(&mut hull, &outline, 0.022, w);
-        // Rust-brown inner panel on top of the wing.
-        let inner: Vec<Vec3> = outline.iter().map(|p| Vec3::new(p.x, p.y, p.z) + Vec3::new(0.0, 0.012, 0.0)).collect();
-        let shrink = |p: Vec3| inner.iter().copied().sum::<Vec3>() / 4.0 + (p - inner.iter().copied().sum::<Vec3>() / 4.0) * 0.72;
-        plate(&mut accent, &inner.iter().map(|p| shrink(*p)).collect::<Vec<_>>(), 0.004, w);
-        // An armoured block at the wing tip.
-        cube(&mut hull, Vec3::new(-0.49, tip_y, side * tip_z), Vec3::new(0.045, 0.016, 0.012), 0.35, w);
-        // Engines: rectangles glowing along the trailing edge and in the tip block.
+        let root = [Vec3::new(-0.33, 0.05, side * 0.04), Vec3::new(-0.46, 0.05, side * 0.04)];
+        let tip = [Vec3::new(-0.39, 0.16, side * 0.15), Vec3::new(-0.49, 0.16, side * 0.15)];
+        let outline = [root[0], tip[0], tip[1], root[1]];
+        plate(&mut hull, &outline, 0.026, w);
+        let inset = |p: Vec3| p + Vec3::new(0.0, 0.0, -side * 0.0135);
+        let c = (root[0] + tip[0] + tip[1] + root[1]) / 4.0;
+        let shrink = |p: Vec3| c + (p - c) * 0.78;
+        plate(&mut accent, &outline.iter().map(|p| inset(shrink(*p))).collect::<Vec<_>>(), 0.004, w);
+        cube(&mut hull, Vec3::new(-0.44, 0.165, side * 0.155), Vec3::new(0.05, 0.012, 0.018), 0.35, w);
         for t in 0..3 {
             let f = 0.2 + t as f32 * 0.28;
-            let a = Vec3::new(-0.49, root_y, side * 0.07);
-            let b = Vec3::new(-0.53, tip_y, side * tip_z);
-            let c = a + (b - a) * f;
-            cube(&mut glow, Vec3::new(c.x - 0.009, c.y, c.z), Vec3::new(0.002, 0.008, 0.018), 0.2, w);
+            let p = root[1] + (tip[1] - root[1]) * f;
+            cube(&mut glow, Vec3::new(p.x - 0.006, p.y, p.z), Vec3::new(0.002, 0.012, 0.014), 0.2, w);
         }
-        cube(&mut glow, Vec3::new(-0.536, tip_y, side * tip_z), Vec3::new(0.002, 0.011, 0.008), 0.2, w);
+        // Lower fins, smaller.
+        plate(&mut hull, &[Vec3::new(-0.36, -0.045, side * 0.04), Vec3::new(-0.42, -0.1, side * 0.1), Vec3::new(-0.48, -0.1, side * 0.1), Vec3::new(-0.47, -0.045, side * 0.04)], 0.018, w);
     }
-    plate(&mut hull, &[Vec3::new(-0.36, 0.06, 0.0), Vec3::new(-0.44, 0.175, 0.0), Vec3::new(-0.48, 0.175, 0.0), Vec3::new(-0.48, 0.06, 0.0)], 0.012, w);
-    plate(&mut accent, &[Vec3::new(-0.4, 0.075, 0.0), Vec3::new(-0.445, 0.155, 0.0), Vec3::new(-0.47, 0.155, 0.0), Vec3::new(-0.47, 0.075, 0.0)], 0.016, w);
-    plate(&mut hull, &[Vec3::new(-0.38, -0.05, 0.0), Vec3::new(-0.45, -0.105, 0.0), Vec3::new(-0.48, -0.105, 0.0), Vec3::new(-0.47, -0.05, 0.0)], 0.01, w);
-    // Main engines in the stern block: two big rectangles and two small ones.
-    for z in [-0.026f32, 0.026] {
-        cube(&mut glow, Vec3::new(-0.501, 0.022, z), Vec3::new(0.002, 0.018, 0.02), 0.2, w);
+    // Main engines in the stern face.
+    for z in [-0.028f32, 0.028] {
+        cube(&mut glow, Vec3::new(-0.501, 0.02, z), Vec3::new(0.002, 0.018, 0.02), 0.2, w);
         cube(&mut glow, Vec3::new(-0.501, -0.022, z), Vec3::new(0.002, 0.01, 0.012), 0.2, w);
     }
 

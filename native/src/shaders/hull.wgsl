@@ -90,6 +90,26 @@ fn keep(size: f32, aa: f32) -> f32 {
     return 1.0 - smoothstep(size * 0.25, size * 1.2, aa);
 }
 
+// Rows of windows along a ship's sides: long lit strips broken into panes, like the window
+// bands on the Tau'ri battleships (fading to an even glow far away). `side` is 1 on faces
+// looking sideways.
+fn window_rows(p2: vec2<f32>, side: f32, aa: f32, seed: f32, size: f32) -> f32 {
+    let row_h = size * 0.6;
+    let row = floor(p2.y / row_h);
+    let fy = fract(p2.y / row_h);
+    let lit_row = step(hash21(vec2<f32>(row, seed + 3.0)), hull.lights.a);
+    let ww = size * 0.22;
+    let wi = floor(p2.x / ww);
+    let fx = fract(p2.x / ww);
+    let run = floor(wi / 7.0);
+    let on = step(0.3, hash21(vec2<f32>(run, row + seed))) * step(0.12, hash21(vec2<f32>(wi, row + seed * 2.0)));
+    let window = lit_row * on * step(0.12, fx) * step(fx, 0.88) * step(0.42, fy) * step(fy, 0.6);
+    let near = keep(size * 0.05, aa);
+    // Far away only a faint glow is left.
+    let average = lit_row * 0.7 * 0.76 * 0.03;
+    return mix(average, window, near) * side;
+}
+
 struct Paint {
     color: vec3<f32>,
     height: f32,
@@ -131,6 +151,12 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
         out.color = mix(out.color, hull.accent.rgb * mix(0.55, 0.75, fbm3(q * 40.0)), engine);
         out.rough = mix(out.rough, 0.35, engine) + second * 0.1;
         out.color *= mix(1.04, 0.82, 1.0 - smoothstep(-0.1, 0.02, q.y));
+        // The cockpit canopy: dark tinted glass with its frame, a faint glow inside.
+        let canopy = smoothstep(0.06, 0.09, q.x) * (1.0 - smoothstep(0.3, 0.34, q.x)) * smoothstep(0.075, 0.095, q.y) * (1.0 - smoothstep(0.06, 0.08, abs(q.z)));
+        let frame = line(abs(fract(q.x * 14.0) - 0.5) / 14.0 * size * 60.0, seam_w * 2.0, aa);
+        out.color = mix(out.color, vec3<f32>(0.03, 0.05, 0.08) + frame * 0.2, canopy);
+        out.rough = mix(out.rough, 0.06, canopy);
+        out.glow = vec3<f32>(0.25, 0.45, 0.7) * canopy * (1.0 - frame) * 0.15;
     } else if (style == 1) {
         // Puddle Jumper: big smooth panels of brushed metal with darker edges, crossed by
         // deep grooves along the hull that step up and down.
@@ -152,8 +178,13 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
         out.color = mix(out.color, out.color * 1.25, groove_rim * 0.6);
         out.height = -groove * 2.0 - seams + groove_rim * 0.4;
         out.rough = clamp(out.rough + (big.id - 0.5) * 0.25 + groove * 0.3, 0.2, 1.0);
-        // Lighter rim around the front window frame.
-        out.color = mix(out.color, out.color * 1.18, smoothstep(0.42, 0.47, q.x));
+        // The windscreen across the nose: dark blue-tinted glass, the cockpit glowing faintly
+        // behind it, inside a lighter frame.
+        let screen = smoothstep(0.42, 0.45, q.x) * smoothstep(-0.05, -0.02, q.y) * (1.0 - smoothstep(0.11, 0.13, q.y));
+        out.color = mix(out.color, out.color * 1.18, smoothstep(0.39, 0.42, q.x) * (1.0 - screen));
+        out.color = mix(out.color, vec3<f32>(0.03, 0.06, 0.1), screen);
+        out.rough = mix(out.rough, 0.05, screen);
+        out.glow = vec3<f32>(1.0, 0.75, 0.45) * screen * 0.12;
     } else if (style == 2 || style == 3) {
         // X-303 / Aurora: irregular plates of mixed shade, busy detail on some.
         let aurora = f32(style == 3);
@@ -164,8 +195,8 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
         let second = step(0.62, fract(big.id * 7.13));
         out.color = mix(out.color, hull.accent.rgb * shade, second * (1.0 - aurora));
         // Rust-brown plating on the Aurora, in clusters.
-        let rust_zone = smoothstep(0.55, 0.7, fbm3(q * vec3<f32>(9.0, 14.0, 14.0) + seed));
-        let rust = rust_zone * step(0.45, small.id) * aurora;
+        let rust_zone = smoothstep(0.46, 0.62, fbm3(q * vec3<f32>(9.0, 14.0, 14.0) + seed));
+        let rust = rust_zone * step(0.3, small.id) * aurora;
         out.color = mix(out.color, hull.accent.rgb * mix(0.8, 1.15, small.id), rust);
         // Detail inside busy plates: vents (parallel slots) or raised boxes.
         let busy = step(1.0 - mix(0.35, 0.6, aurora), fract(small.id * 13.7));
@@ -185,23 +216,12 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
         out.rough = clamp(out.rough + (small.id - 0.5) * 0.2 + rust * 0.25, 0.2, 1.0);
         // Windows: rows of small lit rectangles on the sides (fade to an even glow far off).
         if (hull.lights.a > 0.0) {
-            // Rows of windows along the sides: long lit strips broken into panes, like the
-            // window bands on the Tau'ri battleships.
-            let row_h = size * 0.6;
-            let row = floor(p2.y / row_h);
-            let fy = fract(p2.y / row_h);
-            let lit_row = step(hash21(vec2<f32>(row, seed + 3.0)), hull.lights.a);
-            let ww = size * 0.22;
-            let wi = floor(p2.x / ww);
-            let fx = fract(p2.x / ww);
-            // Strips: runs of lit panes with gaps between runs.
-            let run = floor(wi / 7.0);
-            let on = step(0.3, hash21(vec2<f32>(run, row + seed))) * step(0.12, hash21(vec2<f32>(wi, row + seed * 2.0)));
-            let window = lit_row * on * step(0.12, fx) * step(fx, 0.88) * step(0.42, fy) * step(fy, 0.6);
-            let near = keep(size * 0.05, aa);
-            let average = lit_row * 0.7 * 0.76 * 0.18;
-            let w = mix(average, window, near) * side * (1.0 - busy * 0.7);
-            out.glow = hull.lights.rgb * w * mix(6.0, 2.5, aurora);
+            out.glow = hull.lights.rgb * window_rows(p2, side, aa, seed, size) * (1.0 - busy * 0.7) * mix(6.0, 2.5, aurora);
+        }
+    } else if (style == 5) {
+        // A textured model: its own texture stays; only lit windows are added.
+        if (hull.lights.a > 0.0) {
+            out.glow = hull.lights.rgb * window_rows(p2, side, aa, seed, size) * 5.0;
         }
     } else {
         // Asgard: one even dark charcoal, finely etched like hammered metal, with thin
@@ -228,7 +248,7 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
             let f = fract(p2 / (size * 1.1)) - 0.5;
             let dot_ = line(length(f) * size * 1.1, size * 0.05, aa);
             let near = keep(size * 0.03, aa);
-            out.glow = hull.lights.rgb * mix(lit * 0.02, lit * dot_, near) * 5.0;
+            out.glow = hull.lights.rgb * mix(lit * 0.002, lit * dot_, near) * 5.0;
         }
     }
     return out;
@@ -255,7 +275,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let height = px.height * wts.x + py.height * wts.y + pz.height * wts.z;
     let rough = px.rough * wts.x + py.rough * wts.y + pz.rough * wts.z;
     // Window rows (X-303, Aurora) are only on the sides; the Asgard's lights everywhere.
-    let glow = px.glow * wts.x + py.glow * wts.y + pz.glow * wts.z;
+    let glow = px.glow * wts.x + py.glow * wts.y + pz.glow * smoothstep(0.55, 0.9, wts.z);
 
     // Grime and streaks running along the hull, a little lighter on top.
     let grime = fbm3(q * vec3<f32>(6.0, 10.0, 10.0) + seed);
@@ -263,12 +283,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var c = color * mix(0.85, 1.06, grime) * mix(0.95, 1.0, streak);
     c *= mix(0.93, 1.03, smoothstep(-0.5, 0.6, n.y));
 
-    pbr_input.material.base_color = vec4<f32>(c, 1.0);
-    pbr_input.material.perceptual_roughness = clamp(rough + (grime - 0.5) * 0.2, 0.12, 1.0);
-    pbr_input.material.metallic = hull.accent.a;
-    pbr_input.material.emissive = vec4<f32>(glow, 1.0);
-    // Bump from the paint's height, weakened with distance so it never sparkles.
-    pbr_input.N = bump_normal(pbr_input.N, world, height, hull.shape.z * keep(hull.shape.x * 0.04, aa));
+    if (i32(hull.shape.y + 0.5) == 5) {
+        // Textured model: keep everything from its own material, add the windows' light.
+        pbr_input.material.emissive = vec4<f32>(pbr_input.material.emissive.rgb + glow, pbr_input.material.emissive.a);
+    } else {
+        pbr_input.material.base_color = vec4<f32>(c, 1.0);
+        pbr_input.material.perceptual_roughness = clamp(rough + (grime - 0.5) * 0.2, 0.12, 1.0);
+        pbr_input.material.metallic = hull.accent.a;
+        // Alpha 0: the glow is not dimmed by the camera exposure (Bevy reads it as an exposure weight).
+        pbr_input.material.emissive = vec4<f32>(glow, 0.0);
+        // Bump from the paint's height, weakened with distance so it never sparkles.
+        pbr_input.N = bump_normal(pbr_input.N, world, height, hull.shape.z * keep(hull.shape.x * 0.04, aa));
+    }
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

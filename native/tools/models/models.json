@@ -47,7 +47,8 @@
     "license": "CC BY-NC-SA 4.0",
     "forward": "-x",
     "texture": 2048,
-    "detail": 2048
+    "detail": 2048,
+    "bake": true
   },
   "x304": {
     "uid": "2b9a79284ea24a4485d5cbff48159524",
