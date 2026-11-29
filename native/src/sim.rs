@@ -147,7 +147,7 @@ pub struct Launcher {
 #[derive(Clone, Debug)]
 pub struct Ai {
     pub controls: Controls,
-    pub mode: u8, // 0 attack, 1 break, 2 retreat
+    pub mode: u8, // 0 attack run, 1 break, 2 retreat, 3 extend (fly out before turning back)
     pub mode_timer: f32,
     pub orbit: f32,
     pub orbit_timer: f32,
@@ -2053,6 +2053,8 @@ impl Sim {
         ship.rot = Quat::from_rotation_arc(Vec3::X, (look - pos).normalize_or(Vec3::X));
         ship.damage_scale = ENEMY_DAMAGE;
         ship.auto_target = false;
+        // Enemy pilots fly with the stabilizer on, so they go where they point.
+        ship.stabilizer = true;
         ship.immunity = 0.6;
         ship.level = level;
         let kinds: Vec<&str> = ship.turrets.iter().map(|t| t.kind.as_str()).chain(ship.launchers.iter().map(|l| l.kind.as_str())).collect();
@@ -2068,7 +2070,8 @@ impl Sim {
     }
 
     fn update_enemies(&mut self, dt: f32, sounds: &mut Sounds) {
-        if self.transition.is_none() {
+        // Raiders only come to systems Atlantis doesn't protect.
+        if self.transition.is_none() && self.station.is_none() {
             self.enemy_timer -= dt;
             if self.enemy_timer <= 0.0 {
                 self.enemy_timer = 35.0 + rand::random::<f32>() * 35.0;
@@ -2108,7 +2111,7 @@ impl Sim {
         let ship_id = s.id;
         let radius = s.radius();
         let fighter = radius < 45.0;
-        let (pos, rot) = (s.pos, s.rot);
+        let (pos, rot, s_vel) = (s.pos, s.rot, s.vel);
         let hp_frac = s.hp / s.stats.max_hull;
         let (shield, max_shield) = (s.shield, s.stats.max_shield);
         let has_gun = s.turrets.iter().any(|t| t.kind == "minigun");
@@ -2120,7 +2123,7 @@ impl Sim {
         ai.orbit_timer -= dt;
         if ai.orbit_timer <= 0.0 {
             ai.orbit = -ai.orbit;
-            ai.orbit_timer = 3.0 + rand::random::<f32>() * 4.0;
+            ai.orbit_timer = 18.0 + rand::random::<f32>() * 12.0;
             ai.aim_error = Vec3::new(rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5) * 0.05;
         }
         let steer = |c: &mut Controls, dir: Vec3| -> f32 {
@@ -2179,35 +2182,61 @@ impl Sim {
         let lead = aim_pos + aim_vel * t;
         let lead_dir = ((lead - pos).normalize_or(dir) + ai.aim_error).normalize_or(dir);
         c.aim_point = Some(pos + lead_dir * lead.distance(pos));
-        let range = ai.range;
+        let closing = (player.vel - s_vel).dot(dir) < -20.0;
+        let too_close = distance < player.radius() + radius + 140.0;
         if fighter {
-            if ai.mode == 0 {
-                let off = steer(&mut c, (lead - pos).normalize_or(dir));
-                c.thrust = if off < 0.7 { 1.0 } else { 0.2 };
-                if distance < (range * 0.45).max(180.0) {
-                    ai.mode = 1;
-                    ai.mode_timer = 1.2 + rand::random::<f32>() * 0.8;
-                    let side = Vec3::new(rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5).cross(dir).normalize_or(Vec3::Y);
-                    ai.break_dir = (dir * 0.4 + side).normalize_or(Vec3::Y);
+            // Strafing runs: dive in shooting, break off well before reaching the target,
+            // fly out to a safe distance, turn and come again.
+            // Break early enough to turn away at the speed it is closing.
+            let closing_speed = (s_vel - player.vel).dot(dir).max(0.0);
+            let break_at = (ai.gun_reach * 0.4).max(player.radius() + radius + 160.0 + closing_speed * 1.6);
+            let extend_to = (ai.gun_reach * 1.4).max(1100.0);
+            match ai.mode {
+                0 => {
+                    let off = steer(&mut c, (lead - pos).normalize_or(dir));
+                    let forward_speed = s_vel.dot(rot * Vec3::X);
+                    c.thrust = if off < 0.7 { ((260.0 - forward_speed) / 40.0).clamp(-1.0, 1.0) } else { 0.35 };
+                    if distance < break_at || (too_close && closing) || ai.mode_timer < -8.0 {
+                        ai.mode = 1;
+                        ai.mode_timer = 1.0 + rand::random::<f32>() * 0.6;
+                        let side = Vec3::new(rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5).cross(dir).normalize_or(Vec3::Y);
+                        ai.break_dir = (side * 1.4 - dir * 0.2).normalize_or(Vec3::Y);
+                    }
                 }
-            } else {
-                steer(&mut c, ai.break_dir);
-                c.thrust = 1.0;
-                if (ai.mode_timer <= 0.0 && distance > range * 0.9) || ai.mode_timer < -3.0 {
-                    ai.mode = 0;
+                1 => {
+                    steer(&mut c, ai.break_dir);
+                    c.thrust = 1.0;
+                    if ai.mode_timer <= 0.0 {
+                        ai.mode = 3;
+                        ai.mode_timer = 7.0;
+                    }
+                }
+                _ => {
+                    // Extend away from the target, then turn back for the next run.
+                    steer(&mut c, (-dir * 0.8 + ai.break_dir * 0.6).normalize_or(-dir));
+                    c.thrust = 1.0;
+                    if distance > extend_to || ai.mode_timer <= 0.0 {
+                        ai.mode = 0;
+                        ai.mode_timer = 0.0;
+                    }
                 }
             }
         } else {
+            // Capital ships stand off at their guns' reach and circle broadside on, letting
+            // the turrets do the work.
             ai.mode = 0;
-            let off = steer(&mut c, dir);
-            if distance > range * 1.05 && off < 1.2 {
+            let standoff = (ai.gun_reach * 0.85).clamp(450.0, 1600.0);
+            let error = ((distance - standoff) / standoff).clamp(-1.0, 1.0);
+            let tangent = dir.cross(Vec3::Y).normalize_or(Vec3::Z) * ai.orbit;
+            let want = (tangent + dir * error * 2.5).normalize_or(tangent);
+            let off = steer(&mut c, want);
+            // A stately cruise, a little faster when out of position.
+            let cruise = 35.0 + error.abs() * 45.0;
+            let forward_speed = s_vel.dot(rot * Vec3::X);
+            c.thrust = if off < 0.8 { ((cruise - forward_speed) / 30.0).clamp(-1.0, 1.0) } else { ((40.0 - forward_speed) / 30.0).clamp(-1.0, 0.3) };
+            if too_close {
+                steer(&mut c, -dir);
                 c.thrust = 1.0;
-            }
-            if distance < range * 0.7 {
-                c.thrust = -1.0;
-            }
-            if distance < range * 1.2 {
-                c.strafe = ai.orbit;
             }
         }
         if ai.evade_timer > 0.0 {
@@ -2670,5 +2699,55 @@ mod tests {
         run(&mut sim, 240, Controls { throttle: -1.0, ..Default::default() });
         run(&mut sim, 600, Controls::default());
         assert!(sim.player().vel.dot(sim.player().forward()) < 0.0);
+    }
+
+    /// Runs one enemy against a sitting player for a while; returns the closest and
+    /// farthest distances it came, and where it ended.
+    fn dogfight(hull: &str, seconds: f32) -> (f32, f32, f32, f32) {
+        let profile = Profile::default();
+        let mut sim = Sim::new(&profile);
+        let mut sounds = Sounds::default();
+        let mut p2 = profile.clone();
+        sim.ships.truncate(1);
+        sim.station = None;
+        sim.player_mut().pos = Vec3::new(20_000.0, 0.0, 0.0);
+        sim.player_mut().hp = 1.0e9;
+        sim.spawn_enemy(Some(hull), Some(2), true, &mut sounds);
+        let (mut closest, mut farthest, mut reach) = (f32::MAX, 0.0f32, 0.0);
+        let steps = (seconds * 30.0) as usize;
+        for k in 0..steps {
+            sim.rocks.clear();
+            sim.player_mut().hp = 1.0e9;
+            // The target sits still (gunfire would otherwise knock it about).
+            sim.player_mut().pos = Vec3::new(20_000.0, 0.0, 0.0);
+            sim.player_mut().vel = Vec3::ZERO;
+            sim.step(1.0 / 30.0, &mut p2, &mut sounds);
+            let Some(e) = sim.ships.iter().find(|e| e.side == Side::Enemy && e.stats.hull.id == hull) else { break };
+            let d = e.pos.distance(sim.player().pos) - e.radius() - sim.player().radius();
+            reach = e.ai.as_ref().unwrap().gun_reach;
+            if k > 60 {
+                closest = closest.min(d);
+                farthest = farthest.max(d);
+            }
+        }
+        let end = sim.ships.iter().find(|e| e.side == Side::Enemy && e.stats.hull.id == hull).map_or(0.0, |e| e.pos.distance(sim.player().pos));
+        (closest, farthest, end, reach)
+    }
+
+    #[test]
+    fn fighters_make_strafing_runs_without_ramming() {
+        let (closest, farthest, _, reach) = dogfight("glider", 60.0);
+        println!("glider: closest {closest} farthest {farthest} reach {reach}");
+        assert!(closest > 40.0, "keeps clear of the target: {closest}");
+        assert!(closest < reach * 0.8, "comes in to shoot: {closest}");
+        assert!(farthest > 700.0, "flies out between runs: {farthest}");
+    }
+
+    #[test]
+    fn capital_ships_stand_off_at_gun_range() {
+        let (closest, _, end, reach) = dogfight("hatak", 60.0);
+        println!("hatak: closest {closest} end {end} reach {reach}");
+        assert!(closest > 150.0, "never closes in: {closest}");
+        assert!(end < reach * 1.5 && end > reach * 0.4, "holds near its gun range: {end}");
     }
 }
