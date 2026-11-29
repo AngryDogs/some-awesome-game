@@ -29,14 +29,18 @@ const SALVO_GAP: f32 = 0.12;
 const ENEMY_DAMAGE: f32 = 0.75;
 pub const SECTOR: f32 = 2000.0;
 const SAFE_RADIUS: f32 = 1100.0;
-pub const DOCK_RADIUS: f32 = 420.0;
+pub const DOCK_RADIUS: f32 = CITY_SHIELD + 450.0;
 pub const MAX_DOCK_SPEED: f32 = 140.0;
-pub const CITY_SHIELD: f32 = 380.0;
+pub const CITY_SHIELD: f32 = 950.0;
+/// Where Atlantis sits in its system (clear of the Stargate).
+pub const CITY_POS: Vec3 = Vec3::new(-1500.0, 0.0, 1300.0);
 /// The city shield bubble: centre below the city's origin, and its radii.
-pub const CITY_SHIELD_DROP: f32 = 60.0;
+pub const CITY_SHIELD_DROP: f32 = 150.0;
 pub const CITY_SHIELD_RADII: Vec3 = Vec3::new(CITY_SHIELD, CITY_SHIELD * 0.6, CITY_SHIELD);
 pub const GATE_RADIUS: f32 = 78.0;
 pub const GATE_INNER: f32 = 58.0;
+/// Outer radius of the gate's ring.
+pub const GATE_OUTER: f32 = 72.0;
 pub const DHD_RANGE: f32 = 240.0;
 pub const RADAR_RANGE: f32 = 3500.0;
 const ORE_LIFETIME: f32 = 90.0;
@@ -155,7 +159,6 @@ pub struct Ai {
     pub evade_timer: f32,
     pub evade: Vec2,
     pub aim_error: Vec3,
-    pub range: f32,
     pub gun_reach: f32,
     pub projectile_speed: f32,
     pub break_dir: Vec3,
@@ -614,7 +617,7 @@ impl Sim {
         self.active.clear();
         self.gate = Gate::new(Vec3::new(sys.gate.x, 0.0, sys.gate.y));
         self.dhd_pos = self.gate.pos + Vec3::new(260.0, -20.0, 0.0);
-        self.station = if sys.station { Some(Vec3::ZERO) } else { None };
+        self.station = if sys.station { Some(CITY_POS) } else { None };
         self.transition = None;
         self.enemy_timer = 20.0 + rand::random::<f32>() * 15.0;
         self.system_changed = true;
@@ -645,7 +648,8 @@ impl Sim {
                 self.exit_window = Some((at, toward, size, 0.0));
             }
             _ => {
-                p.pos = Vec3::new(CITY_SHIELD + 140.0 + p.stats.hull.radius * 1.6, 60.0, 0.0);
+                // Just outside the city shield, heading away from the city.
+                p.pos = CITY_POS + Vec3::new(CITY_SHIELD + 160.0 + p.stats.hull.radius * 1.6, 60.0, 0.0);
                 p.rot = Quat::IDENTITY;
             }
         }
@@ -664,14 +668,14 @@ impl Sim {
         let count = if dense { 9 + (rng.next() * 8.0) as usize } else { 2 + (rng.next() * 6.0) as usize };
         let center = Vec3::new((sx as f32 + 0.2 + rng.next() * 0.6) * SECTOR, (sy as f32 + 0.2 + rng.next() * 0.6) * SECTOR, (sz as f32 + 0.2 + rng.next() * 0.6) * SECTOR);
         let mut out = vec![];
-        let safe: Vec<Vec3> = [Some(self.gate.pos), self.station].into_iter().flatten().collect();
+        let safe: Vec<(Vec3, f32)> = [Some((self.gate.pos, SAFE_RADIUS)), self.station.map(|st| (st, CITY_SHIELD + 700.0))].into_iter().flatten().collect();
         for _ in 0..count {
             let pos = if dense {
                 center + Vec3::new(rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5) * 900.0
             } else {
                 Vec3::new((sx as f32 + rng.next()) * SECTOR, (sy as f32 + rng.next()) * SECTOR, (sz as f32 + rng.next()) * SECTOR)
             };
-            if safe.iter().any(|s| s.distance(pos) < SAFE_RADIUS) {
+            if safe.iter().any(|(s, r)| s.distance(pos) < *r) {
                 continue;
             }
             let giant = rng.next() < 0.05;
@@ -944,6 +948,7 @@ impl Sim {
             self.collide_rocks(i, sounds);
         }
         self.ship_bumps();
+        self.structure_bumps();
         self.enemy_losses(profile, sounds);
         // Atlantis city shield keeps asteroids out.
         let mut hits = Vec::new();
@@ -1969,6 +1974,62 @@ impl Sim {
         }
     }
 
+    /// Ships can't fly through Atlantis (they bounce off its shield) or through the
+    /// Stargate's ring (only through the opening, and only if they fit).
+    fn structure_bumps(&mut self) {
+        let station = self.station;
+        let g = self.gate.pos;
+        let mut city_hits = Vec::new();
+        for s in self.ships.iter_mut() {
+            if !s.alive || s.hidden {
+                continue;
+            }
+            let r = s.radius() * 0.75;
+            if let Some(st) = station {
+                let centre = st - Vec3::Y * CITY_SHIELD_DROP;
+                let grown = CITY_SHIELD_RADII + Vec3::splat(r);
+                let local = (s.pos - centre) / grown;
+                let level = local.length();
+                if level < 1.0 {
+                    let n = (local / grown).normalize_or(Vec3::Y);
+                    s.pos = centre + local / level.max(0.01) * grown * 1.001;
+                    let vn = s.vel.dot(n);
+                    if vn < 0.0 {
+                        s.vel -= n * vn * 1.5;
+                        if vn < -30.0 {
+                            city_hits.push(s.pos - n * r);
+                        }
+                    }
+                }
+            }
+            // The ring: a torus round the opening, in the gate's XY plane.
+            let q = s.pos - g;
+            let rho = Vec2::new(q.x, q.y).length();
+            let (major, minor) = ((GATE_INNER + GATE_OUTER) * 0.5, (GATE_OUTER - GATE_INNER) * 0.5 + 2.0);
+            let fits = s.radius() < GATE_INNER * 0.95;
+            let push = if fits {
+                // Distance from the ring's core circle.
+                let core = if rho > 1e-3 { Vec3::new(q.x / rho * major, q.y / rho * major, 0.0) } else { Vec3::new(major, 0.0, 0.0) };
+                let d = q - core;
+                let reach = minor + r * 0.5;
+                (d.length() < reach).then(|| (d.normalize_or(Vec3::Z), reach - d.length()))
+            } else {
+                // Too big for the opening: the whole disc is solid.
+                (rho < GATE_OUTER + r * 0.3 && q.z.abs() < minor + r * 0.6).then(|| (Vec3::Z * q.z.signum(), minor + r * 0.6 - q.z.abs()))
+            };
+            if let Some((n, depth)) = push {
+                s.pos += n * depth;
+                let vn = s.vel.dot(n);
+                if vn < 0.0 {
+                    s.vel -= n * vn * 1.5;
+                }
+            }
+        }
+        for h in city_hits {
+            self.register_city_hit(h);
+        }
+    }
+
     fn ship_bumps(&mut self) {
         let n = self.ships.len();
         for i in 0..n {
@@ -2058,11 +2119,10 @@ impl Sim {
         ship.immunity = 0.6;
         ship.level = level;
         let kinds: Vec<&str> = ship.turrets.iter().map(|t| t.kind.as_str()).chain(ship.launchers.iter().map(|l| l.kind.as_str())).collect();
-        let range = (if kinds.contains(&"beam") { 380.0 } else if kinds.contains(&"staff") || kinds.contains(&"minigun") { 450.0 } else { 700.0 }) + hull.radius * 1.2;
         let gun_reach = (if kinds.contains(&"beam") { 650.0 } else if kinds.contains(&"staff") { 750.0 } else { 850.0 }) + hull.radius * 0.5;
         ship.ai = Some(Ai {
             controls: Controls::default(), mode: 0, mode_timer: 0.0, orbit: if rand::random::<bool>() { 1.0 } else { -1.0 }, orbit_timer: 3.0,
-            missile_timer: 1.5 + rand::random::<f32>() * 2.0, evade_timer: 0.0, evade: Vec2::ZERO, aim_error: Vec3::ZERO, range, gun_reach,
+            missile_timer: 1.5 + rand::random::<f32>() * 2.0, evade_timer: 0.0, evade: Vec2::ZERO, aim_error: Vec3::ZERO, gun_reach,
             projectile_speed: if kinds.contains(&"staff") { PLASMA_SPEED } else { BULLET_SPEED }, break_dir: Vec3::X, retreated: false,
         });
         ship.bounty = ((150.0 + hull.cost as f32 * 0.12) * if level == 3 { 1.5 } else { 1.0 }).round() as u32;
@@ -2654,15 +2714,20 @@ mod tests {
         sim.player_mut().pos = Vec3::new(5000.0, 0.0, 5000.0);
         let st = sim.station.unwrap();
         // One shot from outside toward the city, one from inside going out.
-        sim.bullets.push(bullet(st + Vec3::new(-600.0, 0.0, 0.0), Vec3::new(900.0, 0.0, 0.0)));
+        sim.bullets.push(bullet(st + Vec3::new(-CITY_SHIELD - 250.0, 0.0, 0.0), Vec3::new(900.0, 0.0, 0.0)));
         sim.bullets.push(bullet(st + Vec3::new(0.0, 0.0, 50.0), Vec3::new(0.0, 0.0, 900.0)));
-        for _ in 0..40 {
+        let mut hits = Vec::new();
+        for _ in 0..90 {
             sim.rocks.clear();
             sim.step(1.0 / 60.0, &mut p2, &mut sounds);
+            for h in &sim.city_hits {
+                if !hits.iter().any(|d: &Vec3| d.distance(h.0) < 0.01) {
+                    hits.push(h.0);
+                }
+            }
         }
-        assert_eq!(sim.city_hits.len(), 1, "the shot from outside hits the shield once");
-        let (dir, _) = sim.city_hits[0];
-        assert!(dir.x < -0.9, "hit on the side it came from: {dir:?}");
+        assert_eq!(hits.len(), 1, "the shot from outside hits the shield once");
+        assert!(hits[0].x < -0.9, "hit on the side it came from: {:?}", hits[0]);
         // The outgoing shot is still flying, well outside the bubble now.
         assert!(sim.bullets.iter().any(|b| !b.dead && b.pos.z > st.z + CITY_SHIELD), "shots from inside fly out");
     }
@@ -2749,5 +2814,38 @@ mod tests {
         println!("hatak: closest {closest} end {end} reach {reach}");
         assert!(closest > 150.0, "never closes in: {closest}");
         assert!(end < reach * 1.5 && end > reach * 0.4, "holds near its gun range: {end}");
+    }
+
+    #[test]
+    fn ships_bounce_off_atlantis_and_the_gate_ring() {
+        let profile = Profile::default();
+        let mut sim = Sim::new(&profile);
+        let mut sounds = Sounds::default();
+        let mut p2 = profile.clone();
+        sim.ships.truncate(1);
+        let st = sim.station.unwrap();
+        let fly = |sim: &mut Sim, p2: &mut Profile, sounds: &mut Sounds, from: Vec3, vel: Vec3, frames: usize| {
+            let p = sim.player_mut();
+            p.pos = from;
+            p.vel = vel;
+            p.stabilizer = false;
+            for _ in 0..frames {
+                sim.rocks.clear();
+                sim.controls = Controls::default();
+                sim.throttle = 0.0;
+                sim.player_mut().vel = sim.player().vel.normalize_or_zero() * vel.length();
+                sim.step(1.0 / 60.0, p2, sounds);
+            }
+            sim.player().pos
+        };
+        // Straight at the city: stopped at the shield.
+        let end = fly(&mut sim, &mut p2, &mut sounds, st + Vec3::new(CITY_SHIELD + 300.0, 0.0, 0.0), Vec3::new(-300.0, 0.0, 0.0), 240);
+        assert!(end.distance(st) > CITY_SHIELD * 0.9, "kept out of the city: {}", end.distance(st));
+        // Into the gate's ring: bounced back; through the opening: passes.
+        let g = sim.gate.pos;
+        let end = fly(&mut sim, &mut p2, &mut sounds, g + Vec3::new(0.0, (GATE_INNER + GATE_OUTER) * 0.5, 200.0), Vec3::new(0.0, 0.0, -200.0), 120);
+        assert!(end.z > g.z + 5.0, "the ring is solid: {end:?}");
+        let end = fly(&mut sim, &mut p2, &mut sounds, g + Vec3::new(0.0, 0.0, 200.0), Vec3::new(0.0, 0.0, -200.0), 120);
+        assert!(end.z < g.z - 100.0, "the opening is clear: {end:?}");
     }
 }

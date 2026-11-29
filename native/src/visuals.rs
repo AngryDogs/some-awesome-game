@@ -360,15 +360,14 @@ pub fn build_system(
             .with_children(|c| {
                 if let Some(scene) = models.scene("atlantis") {
                     // The imported city ship, as wide as the city shield allows.
-                    // The imported city ship, sized to sit inside the city shield.
-                    c.spawn((SceneRoot(scene), Transform::from_xyz(0.0, -60.0, 0.0).with_scale(Vec3::splat(CITY_SHIELD * 1.48))));
+                    c.spawn((SceneRoot(scene), Transform::from_xyz(0.0, -CITY_SHIELD_DROP, 0.0).with_scale(Vec3::splat(CITY_SHIELD * 1.48))));
                 } else {
                     c.spawn((Mesh3d(meshes.add(a.metal)), MeshMaterial3d(metal.clone()), Transform::default()));
                     c.spawn((Mesh3d(meshes.add(a.towers)), MeshMaterial3d(metal), Transform::default()));
                     c.spawn((Mesh3d(meshes.add(a.glow)), MeshMaterial3d(glow), Transform::default()));
                 }
                 c.spawn((Mesh3d(art.shield_sphere.clone()), MeshMaterial3d(bubble.clone()), Transform::from_xyz(0.0, -crate::sim::CITY_SHIELD_DROP, 0.0).with_scale(crate::sim::CITY_SHIELD_RADII), CityShield(bubble)));
-                c.spawn((PointLight { color: Color::srgb(0.7, 0.8, 1.0), intensity: 4.0e7, range: 1800.0, radius: 80.0, ..default() }, Transform::from_xyz(0.0, 120.0, 0.0)));
+                c.spawn((PointLight { color: Color::srgb(0.7, 0.8, 1.0), intensity: 2.5e8, range: 4500.0, radius: 200.0, ..default() }, Transform::from_xyz(0.0, 400.0, 0.0)));
             });
     }
     // The system's planet, far off.
