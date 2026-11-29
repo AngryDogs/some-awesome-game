@@ -25,6 +25,8 @@ pub struct Script {
     clock: f32,
     dial_shot: bool,
     kawoosh_shot: bool,
+    /// Frames left showing the ship's dialer before it dials.
+    dialer_frames: u32,
 }
 
 /// Parks a ship with no pilot and lowered shields, for the model parade screenshots.
@@ -51,6 +53,8 @@ pub fn drive(
     window: Query<&Window>,
     mut profile: ResMut<crate::profile::Profile>,
     mut rig: ResMut<crate::visuals::CameraRig>,
+    mut overlay: ResMut<crate::Overlay>,
+    mut dial: ResMut<crate::DialSequence>,
 ) {
     if !script.checked {
         script.checked = true;
@@ -69,6 +73,17 @@ pub fn drive(
     let center = window.iter().next().map(|w| Vec2::new(w.width() / 2.0, w.height() / 2.0)).unwrap_or(Vec2::new(800.0, 450.0));
     // (time to wait before this step, action)
     let wait = [3.0, 1.0, 5.0, 1.0, 1.6, 4.0, 5.0, 2.0, 2.0, 1.0, 1.5, 3.0, 3.0, 3.0, 1.0, 2.0, 1.0, 3.0, 5.0, 4.0, 1.0, 4.0, 1.0, 4.0, 1.0, 1.6, 1.8, 4.0, 2.0];
+    // The ship's dialer with an address keyed in: shoot it, then dial.
+    if script.dialer_frames > 0 {
+        script.dialer_frames -= 1;
+        if script.dialer_frames == 1 {
+            shot(&mut commands, "04-dialer");
+        }
+        if script.dialer_frames == 0 {
+            pending.0.push(Action::DialEntered);
+        }
+        return;
+    }
     // Mid-dial close-up: the glyph ring turning and the first chevrons lit.
     if script.step == 8 && !script.dial_shot && sim.gate.locked >= 4 {
         script.dial_shot = true;
@@ -140,7 +155,9 @@ pub fn drive(
             p.pos = g + Vec3::new(150.0, 30.0, 230.0);
             p.vel = Vec3::ZERO;
             p.rot = Quat::from_rotation_arc(Vec3::X, (g - p.pos).normalize());
-            sim.dial("abydos");
+            *overlay = crate::Overlay::Dhd;
+            dial.entered = crate::data::data().system("abydos").address.clone();
+            script.dialer_frames = 40;
         }
         8 => shot(&mut commands, "04-gate-open"),
         9 => {

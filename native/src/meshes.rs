@@ -519,21 +519,3 @@ pub fn chevron() -> Mesh {
     b.build()
 }
 
-pub fn dhd() -> Mesh {
-    let mut b = MeshBuilder::default();
-    let octagon: Vec<[f32; 2]> = (0..8)
-        .map(|i| {
-            let a = i as f32 * std::f32::consts::PI / 4.0 + std::f32::consts::PI / 8.0;
-            [a.cos() * 30.0, a.sin() * 30.0]
-        })
-        .collect();
-    prism(&mut b, &octagon, -20.0, 0.0, 3.0, [0.36, 0.35, 0.33, 1.0]);
-    for (r, n) in [(24.0, 19), (16.0, 20)] {
-        for i in 0..n {
-            let a = i as f32 / n as f32 * std::f32::consts::TAU;
-            boxy(&mut b, a.cos() * r, a.sin() * r, 4.0, 4.0, 0.0, 2.5, a, [0.6, 0.58, 0.54, 1.0]);
-        }
-    }
-    b.build()
-}
-

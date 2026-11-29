@@ -105,8 +105,9 @@ On Linux you need these system packages: `libasound2-dev libudev-dev libwayland-
 
 ## Playing
 
-You start at Atlantis in an F-302. Mine asteroids, sell the ore, and buy bigger hulls and
-modules in the shipyard. Fight Goa'uld raiders. Travel to other systems through the
+You start at Atlantis in an F-302. Fly out to the asteroid belts (marked on screen and on
+the radar), mine the asteroids, sell the ore, and buy bigger hulls and modules in the
+shipyard. Fight Goa'uld raiders. Travel to other systems through the
 Stargate, or by hyperdrive on the bigger ships.
 
 | Input | Action |
@@ -126,7 +127,7 @@ Stargate, or by hyperdrive on the bigger ships.
 | Y | Turret auto-targeting on/off |
 | 1-6 | Switch weapon groups on/off |
 | V / middle click / mouse wheel | Camera back behind the ship / zoom |
-| G | Use the DHD next to the Stargate. Press G again to close the gate. |
+| G | Near the Stargate: open the ship's dialer and key in an address (the address book lists them). Press G again to close the gate. |
 | M | Hyperdrive star map |
 | B | Dock at Atlantis |
 | Esc / F1 / F11 | Pause / controls / fullscreen |

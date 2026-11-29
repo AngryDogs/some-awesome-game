@@ -36,6 +36,11 @@ pub enum Action {
     Upgrade(String),
     Sell(String),
     Dial(String),
+    /// The ship's dialer: key in a glyph, take the last one back, clear, dial.
+    Glyph(usize),
+    GlyphErase,
+    GlyphClear,
+    DialEntered,
     Jump(String),
     CloseOverlay,
     Respawn,
@@ -164,7 +169,7 @@ Mouse            look around the ship; the guns aim at the crosshair. V / middle
 Left mouse       fire guns        Right mouse / Shift   missiles & drones
 X  stabilizer on/off    H  shields up/down    T  target mode (needs guidance)
 Y  turret auto-targeting    1 - 6  weapon groups on/off    Wheel  zoom
-G  use the DHD (near the Stargate)    M  hyperdrive star map    B  dock at Atlantis
+G  dial the Stargate (when near it)    M  hyperdrive star map    B  dock at Atlantis
 Esc  pause    F1  controls    F11  fullscreen
 
 Lower shields to scoop ore with the tractor. Shields resist energy weapons poorly but
@@ -188,11 +193,20 @@ pub fn spawn_menu(mut commands: Commands, fonts: Res<Fonts>, profile: Res<Profil
     });
 }
 
-pub fn rebuild_overlay(mut commands: Commands, overlay: Res<Overlay>, mut last: Local<Option<Overlay>>, sim: Res<Sim>, fonts: Res<Fonts>, old: Query<Entity, With<OverlayRoot>>) {
-    if *last == Some(*overlay) {
+pub fn rebuild_overlay(
+    mut commands: Commands,
+    overlay: Res<Overlay>,
+    mut last: Local<Option<(Overlay, Vec<usize>)>>,
+    sim: Res<Sim>,
+    dial: Res<DialSequence>,
+    fonts: Res<Fonts>,
+    old: Query<Entity, With<OverlayRoot>>,
+) {
+    let key = (*overlay, if *overlay == Overlay::Dhd { dial.entered.clone() } else { Vec::new() });
+    if last.as_ref() == Some(&key) {
         return;
     }
-    *last = Some(*overlay);
+    *last = Some(key);
     for e in &old {
         commands.entity(e).despawn();
     }
@@ -226,24 +240,50 @@ pub fn rebuild_overlay(mut commands: Commands, overlay: Res<Overlay>, mut last: 
             });
         }
         Overlay::Dhd => {
+            // The ship's dialer: key in the six glyphs of an address, then dial. The point
+            // of origin is added by the dialer.
             let too_big = sim.player().radius() > GATE_INNER * 0.95;
+            let entered = &dial.entered;
+            let full = entered.len() >= 6;
             commands.spawn((full_screen(0.45), OverlayRoot)).with_children(|r| {
-                panel(r, Val::Px(860.0), |p| {
+                panel(r, Val::Px(1040.0), |p| {
                     title(p, &fonts, "DIAL HOME DEVICE", 30.0);
                     if too_big {
                         label(p, "Your ship is too large to fit through the Stargate.", 15.0, Color::srgb(1.0, 0.6, 0.5));
                     }
+                    // The address so far.
+                    p.spawn(Node { justify_content: JustifyContent::Center, margin: UiRect::vertical(Val::Px(8.0)), ..default() }).with_children(|row| {
+                        for k in 0..6 {
+                            let (text, color) = match entered.get(k) {
+                                Some(&g) => (constellations.get(g).cloned().unwrap_or_default(), Color::srgb(1.0, 0.75, 0.45)),
+                                None => (format!("chevron {}", k + 1), Color::srgb(0.4, 0.45, 0.55)),
+                            };
+                            row.spawn((
+                                Node { width: Val::Px(150.0), padding: UiRect::all(Val::Px(6.0)), margin: UiRect::all(Val::Px(3.0)), justify_content: JustifyContent::Center, border: UiRect::all(Val::Px(1.0)), ..default() },
+                                BorderColor(Color::srgba(1.0, 0.6, 0.3, 0.5)),
+                                BackgroundColor(Color::srgba(0.12, 0.06, 0.03, 0.8)),
+                            ))
+                            .with_children(|c| label(c, text, 14.0, color));
+                        }
+                    });
+                    // The glyphs.
+                    p.spawn(Node { flex_wrap: FlexWrap::Wrap, justify_content: JustifyContent::Center, width: Val::Percent(100.0), ..default() }).with_children(|grid| {
+                        for (i, name) in constellations.iter().enumerate() {
+                            button(grid, name.clone(), Action::Glyph(i), !full && !entered.contains(&i), Val::Px(136.0));
+                        }
+                    });
+                    p.spawn(Node { justify_content: JustifyContent::Center, margin: UiRect::vertical(Val::Px(6.0)), ..default() }).with_children(|row| {
+                        button(row, "Erase", Action::GlyphErase, !entered.is_empty(), Val::Px(140.0));
+                        button(row, "Clear", Action::GlyphClear, !entered.is_empty(), Val::Px(140.0));
+                        button(row, "DIAL", Action::DialEntered, full && !too_big, Val::Px(220.0));
+                        button(row, "Cancel  (Esc)", Action::CloseOverlay, true, Val::Px(180.0));
+                    });
+                    // Known addresses, to key in by hand.
+                    label(p, "Address book", 15.0, Color::srgb(0.75, 0.85, 1.0));
                     for s in data().systems.iter().filter(|s| s.id != sim.system) {
-                        p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, width: Val::Percent(100.0), ..default() }).with_children(|row| {
-                            row.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|t| {
-                                label(t, format!("{}  ({})", s.name, s.galaxy), 17.0, Color::WHITE);
-                                let glyphs: Vec<&str> = s.address.iter().map(|&i| constellations.get(i).map(|c| c.as_str()).unwrap_or("?")).collect();
-                                label(t, glyphs.join("  -  "), 12.0, Color::srgb(0.6, 0.72, 0.9));
-                            });
-                            button(row, "Dial", Action::Dial(s.id.clone()), true, Val::Px(110.0));
-                        });
+                        let glyphs: Vec<&str> = s.address.iter().map(|&i| constellations.get(i).map(|c| c.as_str()).unwrap_or("?")).collect();
+                        label(p, format!("{} ({}):  {}", s.name, s.galaxy, glyphs.join("  -  ")), 12.0, Color::srgb(0.6, 0.72, 0.9));
                     }
-                    button(p, "Cancel  (Esc)", Action::CloseOverlay, true, Val::Px(200.0));
                 });
             });
         }
@@ -430,6 +470,28 @@ pub fn handle_actions(
                 profile.sell_module(&slot);
                 yard.message = "Module sold.".into();
                 yard.dirty = true;
+            }
+            Action::Glyph(g) => {
+                if dial.entered.len() < 6 && !dial.entered.contains(&g) {
+                    dial.entered.push(g);
+                    sounds.play("dhd_press", 0.6, 1.0);
+                }
+            }
+            Action::GlyphErase => {
+                dial.entered.pop();
+            }
+            Action::GlyphClear => {
+                dial.entered.clear();
+            }
+            Action::DialEntered => {
+                let entered = std::mem::take(&mut dial.entered);
+                match data().systems.iter().find(|s| s.address == entered && s.id != sim.system) {
+                    Some(s) => pending.0.push(Action::Dial(s.id.clone())),
+                    None => {
+                        *overlay = Overlay::None;
+                        sim.banner("Chevron seven will not lock: no Stargate at that address", 2.5);
+                    }
+                }
             }
             Action::Dial(target) => {
                 *overlay = Overlay::None;

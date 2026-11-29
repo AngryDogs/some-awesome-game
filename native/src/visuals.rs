@@ -55,8 +55,6 @@ pub struct Kawoosh(pub Handle<crate::fx::HorizonMaterial>);
 #[derive(Component)]
 pub struct GateLight;
 #[derive(Component)]
-pub struct DhdDome(pub Handle<StandardMaterial>);
-#[derive(Component)]
 pub struct Sky;
 #[derive(Component)]
 pub struct Tunnel;
@@ -338,13 +336,7 @@ pub fn build_system(
             g.spawn((Mesh3d(meshes.add(crate::fx::kawoosh_mesh(72, 40))), MeshMaterial3d(kawoosh_mat.clone()), Transform::default(), Visibility::Hidden, Kawoosh(kawoosh_mat)));
             g.spawn((PointLight { color: Color::srgb(0.5, 0.7, 1.0), intensity: 0.0, range: 1500.0, radius: 40.0, ..default() }, Transform::from_xyz(0.0, 0.0, 40.0), GateLight));
         });
-    // DHD.
-    let dome = mats.add(glow_material([1.0, 0.25, 0.1], 1.5));
-    commands
-        .spawn((Mesh3d(meshes.add(meshes::dhd())), MeshMaterial3d(stone.clone()), Transform::from_translation(sim.dhd_pos), SystemVis))
-        .with_children(|d| {
-            d.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(dome.clone()), Transform::from_xyz(0.0, 1.0, 0.0).with_scale(Vec3::new(8.0, 5.0, 8.0)), DhdDome(dome)));
-        });
+    // No DHD in space: the ship dials the gate itself.
     // Atlantis.
     if let Some(st) = sim.station {
         let a = meshes::atlantis();
@@ -768,7 +760,6 @@ pub fn update_gate_visuals(
     mut kawoosh: Query<(&Kawoosh, &mut Transform, &mut Visibility), (Without<GateSpin>, Without<Horizon>)>,
     mut horizon_mats: ResMut<Assets<crate::fx::HorizonMaterial>>,
     mut light: Query<&mut PointLight, With<GateLight>>,
-    domes: Query<&DhdDome>,
 ) {
     let g = &sim.gate;
     for (mut ring, mut t, global) in &mut spin {
@@ -851,13 +842,6 @@ pub fn update_gate_visuals(
     }
     for mut l in &mut light {
         l.intensity = open_k * 3.0e7;
-    }
-    for d in &domes {
-        if let Some(m) = mats.get_mut(&d.0) {
-            let k = if g.busy() { 6.0 + (time.elapsed_secs() * 4.0).sin() } else if sim.near_dhd { 2.2 } else { 1.0 };
-            let c = Color::srgb(1.0, 0.25, 0.1).to_linear();
-            m.base_color = Color::LinearRgba(LinearRgba::new(c.red * k, c.green * k, c.blue * k, 1.0));
-        }
     }
 }
 

@@ -54,6 +54,9 @@ pub struct DialSequence {
     pub target: Option<String>,
     pub glyphs: Vec<usize>,
     pub timer: f32,
+    /// Glyphs keyed in on the ship's dialer so far (up to six; the point of origin is
+    /// added when dialing).
+    pub entered: Vec<usize>,
 }
 
 fn main() {
@@ -288,7 +291,7 @@ fn flight_input(
                 sounds.play("button", 0.5, 1.0);
             }
         } else {
-            sim.banner("Fly to the DHD next to the Stargate to dial", 1.6);
+            sim.banner("Fly closer to the Stargate to dial it", 1.6);
         }
     }
     if keys.just_pressed(KeyCode::KeyM) && sim.transition.is_none() {

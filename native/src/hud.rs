@@ -284,7 +284,7 @@ pub fn update_hud(
         } else if sim.can_dock {
             if p.vel.length() > MAX_DOCK_SPEED { "Slow down to dock".into() } else { "Press B to dock at Atlantis".into() }
         } else if sim.near_dhd {
-            if g.busy() { "Press G at the DHD to close the gate".into() } else { "Press G to use the DHD".into() }
+            if g.busy() { "Press G to close the gate".into() } else { "Press G to dial the Stargate".into() }
         } else if g.state == GateState::Dialing {
             format!("Chevron {} encoded", g.locked)
         } else if g.state == GateState::Open && g.outgoing {
@@ -339,6 +339,11 @@ pub fn update_hud(
         };
         blips.push((r.pos, c, if r.radius > 80.0 { 4.0 } else { 3.0 }));
     }
+    // Asteroid belts: always on the radar, pinned to its edge when out of range (a negative
+    // size marks them).
+    for b in &sim.belts {
+        blips.push((b.centre(), Color::srgba(0.85, 0.75, 0.55, 0.9), -9.0));
+    }
     let range = p.stats.scanner.unwrap_or(0.0).max(RADAR_RANGE);
     let mut used = 0;
     let mut dots = nodes.p3();
@@ -346,10 +351,15 @@ pub fn update_hud(
     slots.sort_by_key(|(d, _, _)| d.0);
     for (pos, color, size) in blips {
         let local = inv * (pos - p.pos);
-        let flat = Vec2::new(local.z, -local.x);
+        let mut flat = Vec2::new(local.z, -local.x);
         let d = local.length();
-        if d > range || used >= slots.len() {
+        let pinned = size < 0.0;
+        let size = size.abs();
+        if (d > range && !pinned) || used >= slots.len() {
             continue;
+        }
+        if d > range {
+            flat = flat.normalize_or(Vec2::Y) * range * 0.97;
         }
         let scaled = flat / range * (RADAR_SIZE / 2.0 - 6.0);
         let (_, node, bg) = &mut slots[used];
@@ -388,6 +398,17 @@ pub fn update_hud(
             }
         }
     }
+    // Asteroid belts ahead: a marker with the name and distance, until you are in one.
+    for b in &sim.belts {
+        if b.depth(p.pos) > -0.3 {
+            continue;
+        }
+        if let Some(c) = project(cam, gt, b.centre()) {
+            let d = b.distance(p.pos);
+            shown.push((c, 26.0, format!("{}  {:.1} km", b.name, d / 1000.0), -1.0, false));
+        }
+    }
+    shown.truncate(BRACKETS);
     let mut healths = vec![-1.0; BRACKETS];
     {
         let mut brackets = nodes.p4();

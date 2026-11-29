@@ -41,7 +41,8 @@ pub const GATE_RADIUS: f32 = 78.0;
 pub const GATE_INNER: f32 = 58.0;
 /// Outer radius of the gate's ring.
 pub const GATE_OUTER: f32 = 72.0;
-pub const DHD_RANGE: f32 = 240.0;
+/// How close to the Stargate the ship's dialer reaches.
+pub const DHD_RANGE: f32 = 1600.0;
 pub const RADAR_RANGE: f32 = 3500.0;
 const ORE_LIFETIME: f32 = 90.0;
 
@@ -414,6 +415,37 @@ pub struct Bullet {
     pub dead: bool,
 }
 
+/// An asteroid belt: a long, flattened band of rocks between two points.
+#[derive(Clone, Debug)]
+pub struct Belt {
+    pub name: String,
+    pub a: Vec3,
+    pub b: Vec3,
+    pub width: f32,
+}
+
+impl Belt {
+    pub fn centre(&self) -> Vec3 {
+        (self.a + self.b) * 0.5
+    }
+    /// How deep inside the belt p is: 0 at its edge, 1 on its spine (negative outside).
+    pub fn depth(&self, p: Vec3) -> f32 {
+        let ab = self.b - self.a;
+        let t = ((p - self.a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+        let mut d = p - (self.a + ab * t);
+        d.y *= 2.5; // flattened
+        // Thinner towards the ends.
+        let ends = 1.0 - (t * 2.0 - 1.0).abs().powi(4) * 0.6;
+        1.0 - d.length() / (self.width * ends)
+    }
+    /// Distance from p to the belt's spine.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let ab = self.b - self.a;
+        let t = ((p - self.a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+        p.distance(self.a + ab * t)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Missile {
     pub id: u64,
@@ -536,6 +568,8 @@ pub struct Sim {
     pub floats: Vec<FloatText>,
     pub gate: Gate,
     pub dhd_pos: Vec3,
+    /// The system's asteroid belts (rocks are only found in them).
+    pub belts: Vec<Belt>,
     pub station: Option<Vec3>,
     /// Recent impacts on the city shield: (direction from its centre, age 0..1).
     pub city_hits: Vec<(Vec3, f32)>,
@@ -571,7 +605,7 @@ impl Sim {
         let ship = Ship::new(1, stats, Side::Player);
         let mut sim = Sim {
             next_id: ((rand::random::<u32>() as u64) << 20) + 100, system: "lantea".into(), time: 0.0, ships: vec![ship], rocks: vec![], ores: vec![], bullets: vec![],
-            missiles: vec![], particles: vec![], floats: vec![], gate: Gate::new(Vec3::ZERO), dhd_pos: Vec3::ZERO, station: None, city_hits: Vec::new(), city_flash: 0.0,
+            missiles: vec![], particles: vec![], floats: vec![], gate: Gate::new(Vec3::ZERO), dhd_pos: Vec3::ZERO, station: None, belts: Vec::new(), city_hits: Vec::new(), city_flash: 0.0,
             transition: None, banner: String::new(), banner_timer: 0.0, enemy_timer: 25.0, field_timer: 0.0, game_over_timer: 0.0,
             tractor_count: 0, can_dock: false, near_dhd: false, controls: Controls::default(), throttle: 0.0, seed: profile.seed,
             dormant: HashMap::new(), seen: HashSet::new(), active: HashSet::new(), hold_full_warned: false, system_changed: true,
@@ -618,6 +652,7 @@ impl Sim {
         self.gate = Gate::new(Vec3::new(sys.gate.x, 0.0, sys.gate.y));
         self.dhd_pos = self.gate.pos + Vec3::new(260.0, -20.0, 0.0);
         self.station = if sys.station { Some(CITY_POS) } else { None };
+        self.belts = self.make_belts();
         self.transition = None;
         self.enemy_timer = 20.0 + rand::random::<f32>() * 15.0;
         self.system_changed = true;
@@ -659,22 +694,56 @@ impl Sim {
         self.banner(if how.is_some() { format!("Arrived at {}", name) } else { "Undocked from Atlantis. Happy mining!".into() }, 2.5);
     }
 
+    /// Three or four belts per system, at fixed places (the same every visit): one close
+    /// to where ships arrive, the others further out.
+    fn make_belts(&self) -> Vec<Belt> {
+        let mut rng = SeededRng::new(self.seed ^ 0xB317 ^ self.system.bytes().fold(11u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)));
+        let names = ["Alpha", "Beta", "Gamma", "Delta"];
+        let count = 3 + (rng.next() * 2.0) as usize;
+        let home = self.station.unwrap_or(self.gate.pos);
+        let mut belts = Vec::new();
+        let mut angle = rng.next() * std::f32::consts::TAU;
+        for (k, name) in names.iter().take(count).enumerate() {
+            let distance = if k == 0 { 3200.0 + rng.next() * 900.0 } else { 5000.0 + rng.next() * 6000.0 };
+            angle += 1.2 + rng.next() * 1.8;
+            let radial = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let centre = home + radial * distance + Vec3::Y * (rng.next() - 0.5) * 900.0;
+            // Lying across the line from home, tilted a little.
+            let along = (radial.cross(Vec3::Y) + Vec3::Y * (rng.next() - 0.5) * 0.3 + radial * (rng.next() - 0.5) * 0.6).normalize();
+            let half = 1600.0 + rng.next() * 1800.0;
+            belts.push(Belt { name: format!("{} belt", name), a: centre - along * half, b: centre + along * half, width: 550.0 + rng.next() * 450.0 });
+        }
+        belts
+    }
+
     fn sector_rocks(&mut self, sx: i32, sy: i32, sz: i32) -> Vec<Rock> {
         let mut rng = SeededRng::new(self.seed ^ (sx as u32).wrapping_mul(73856093) ^ (sy as u32).wrapping_mul(19349663) ^ (sz as u32).wrapping_mul(83492791)
             ^ self.system.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)));
         let sys = data().system(&self.system);
         let distance = sx.abs().max(sy.abs()).max(sz.abs()) as f32;
-        let dense = rng.next() < 0.18;
-        let count = if dense { 9 + (rng.next() * 8.0) as usize } else { 2 + (rng.next() * 6.0) as usize };
-        let center = Vec3::new((sx as f32 + 0.2 + rng.next() * 0.6) * SECTOR, (sy as f32 + 0.2 + rng.next() * 0.6) * SECTOR, (sz as f32 + 0.2 + rng.next() * 0.6) * SECTOR);
+        // Rocks only where a belt passes through this sector: many tries, kept where they
+        // fall inside a belt (denser towards its spine), plus the odd clump.
+        let lo = Vec3::new(sx as f32, sy as f32, sz as f32) * SECTOR;
+        let near: Vec<Belt> = self.belts.iter().filter(|b| b.distance(lo + Vec3::splat(SECTOR * 0.5)) < b.width + SECTOR).cloned().collect();
         let mut out = vec![];
+        if near.is_empty() {
+            return out;
+        }
         let safe: Vec<(Vec3, f32)> = [Some((self.gate.pos, SAFE_RADIUS)), self.station.map(|st| (st, CITY_SHIELD + 700.0))].into_iter().flatten().collect();
-        for _ in 0..count {
-            let pos = if dense {
-                center + Vec3::new(rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5) * 900.0
-            } else {
-                Vec3::new((sx as f32 + rng.next()) * SECTOR, (sy as f32 + rng.next()) * SECTOR, (sz as f32 + rng.next()) * SECTOR)
-            };
+        let tries = 260;
+        for _ in 0..tries {
+            let mut pos = lo + Vec3::new(rng.next(), rng.next(), rng.next()) * SECTOR;
+            let depth = near.iter().map(|b| b.depth(pos)).fold(-1.0f32, f32::max);
+            if depth <= 0.0 || rng.next() > depth.sqrt() * 0.55 {
+                continue;
+            }
+            if rng.next() < 0.08 {
+                // A clump: nudge it next to the last rock.
+                if let Some(last) = out.last() {
+                    let last: &Rock = last;
+                    pos = last.pos + Vec3::new(rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5) * 260.0;
+                }
+            }
             if safe.iter().any(|(s, r)| s.distance(pos) < *r) {
                 continue;
             }
@@ -990,7 +1059,8 @@ impl Sim {
         let p = self.player().pos;
         let alive = self.player().alive;
         self.can_dock = alive && self.station.map_or(false, |s| s.distance(p) < DOCK_RADIUS);
-        self.near_dhd = alive && self.dhd_pos.distance(p) < DHD_RANGE;
+        // The ship's own dialer reaches the gate from anywhere nearby.
+        self.near_dhd = alive && self.gate.pos.distance(p) < DHD_RANGE;
         for f in self.floats.iter_mut() {
             f.life -= dt;
             f.pos.y += 20.0 * dt;
@@ -2847,5 +2917,31 @@ mod tests {
         assert!(end.z > g.z + 5.0, "the ring is solid: {end:?}");
         let end = fly(&mut sim, &mut p2, &mut sounds, g + Vec3::new(0.0, 0.0, 200.0), Vec3::new(0.0, 0.0, -200.0), 120);
         assert!(end.z < g.z - 100.0, "the opening is clear: {end:?}");
+    }
+
+    #[test]
+    fn asteroids_lie_in_belts() {
+        let profile = Profile::default();
+        let mut sim = Sim::new(&profile);
+        assert!(sim.belts.len() >= 3);
+        let home = sim.station.unwrap();
+        let nearest = sim.belts.iter().map(|b| b.distance(home)).fold(f32::MAX, f32::min);
+        assert!(nearest < 5000.0, "a belt within reach of Atlantis: {nearest}");
+        // Fly the field round the first belt and check every rock is in a belt.
+        let c = sim.belts[0].centre();
+        sim.update_field(c);
+        assert!(sim.rocks.len() > 30, "the belt is full of rocks: {}", sim.rocks.len());
+        for r in &sim.rocks {
+            assert!(sim.belts.iter().any(|b| b.depth(r.pos) > -0.25), "rock outside the belts at {:?}", r.pos);
+        }
+        // Empty space between belts.
+        let mut empty = Sim::new(&profile);
+        empty.belts.truncate(0);
+        empty.rocks.clear();
+        empty.seen.clear();
+        empty.active.clear();
+        empty.dormant.clear();
+        empty.update_field(Vec3::new(30_000.0, 0.0, 30_000.0));
+        assert!(empty.rocks.is_empty());
     }
 }
