@@ -433,7 +433,7 @@ impl Belt {
         let ab = self.b - self.a;
         let t = ((p - self.a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
         let mut d = p - (self.a + ab * t);
-        d.y *= 2.5; // flattened
+        d.y *= 2.0; // flattened
         // Thinner towards the ends.
         let ends = 1.0 - (t * 2.0 - 1.0).abs().powi(4) * 0.6;
         1.0 - d.length() / (self.width * ends)
@@ -711,7 +711,7 @@ impl Sim {
             // Lying across the line from home, tilted a little.
             let along = (radial.cross(Vec3::Y) + Vec3::Y * (rng.next() - 0.5) * 0.3 + radial * (rng.next() - 0.5) * 0.6).normalize();
             let half = 1600.0 + rng.next() * 1800.0;
-            belts.push(Belt { name: format!("{} belt", name), a: centre - along * half, b: centre + along * half, width: 550.0 + rng.next() * 450.0 });
+            belts.push(Belt { name: format!("{} belt", name), a: centre - along * half, b: centre + along * half, width: 700.0 + rng.next() * 400.0 });
         }
         belts
     }
@@ -730,11 +730,11 @@ impl Sim {
             return out;
         }
         let safe: Vec<(Vec3, f32)> = [Some((self.gate.pos, SAFE_RADIUS)), self.station.map(|st| (st, CITY_SHIELD + 700.0))].into_iter().flatten().collect();
-        let tries = 260;
+        let tries = 700;
         for _ in 0..tries {
             let mut pos = lo + Vec3::new(rng.next(), rng.next(), rng.next()) * SECTOR;
             let depth = near.iter().map(|b| b.depth(pos)).fold(-1.0f32, f32::max);
-            if depth <= 0.0 || rng.next() > depth.sqrt() * 0.55 {
+            if depth <= 0.0 || rng.next() > depth.sqrt() * 0.7 {
                 continue;
             }
             if rng.next() < 0.08 {
@@ -2930,6 +2930,7 @@ mod tests {
         // Fly the field round the first belt and check every rock is in a belt.
         let c = sim.belts[0].centre();
         sim.update_field(c);
+        println!("rocks round the first belt: {}", sim.rocks.len());
         assert!(sim.rocks.len() > 30, "the belt is full of rocks: {}", sim.rocks.len());
         for r in &sim.rocks {
             assert!(sim.belts.iter().any(|b| b.depth(r.pos) > -0.25), "rock outside the belts at {:?}", r.pos);
