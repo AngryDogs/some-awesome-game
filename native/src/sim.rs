@@ -32,6 +32,9 @@ const SAFE_RADIUS: f32 = 1100.0;
 pub const DOCK_RADIUS: f32 = 420.0;
 pub const MAX_DOCK_SPEED: f32 = 140.0;
 pub const CITY_SHIELD: f32 = 380.0;
+/// The city shield bubble: centre below the city's origin, and its radii.
+pub const CITY_SHIELD_DROP: f32 = 60.0;
+pub const CITY_SHIELD_RADII: Vec3 = Vec3::new(CITY_SHIELD, CITY_SHIELD * 0.6, CITY_SHIELD);
 pub const GATE_RADIUS: f32 = 78.0;
 pub const GATE_INNER: f32 = 58.0;
 pub const DHD_RANGE: f32 = 240.0;
@@ -508,7 +511,9 @@ impl Gate {
 #[derive(Clone, Debug)]
 pub enum Transition {
     Gate { t: f32, target: String },
-    Hyper { t: f32, phase: u8, target: String, duration: f32, distance: f32, window: Vec3 },
+    /// Hyperspace jump. Phase 0: the window opens ahead of the ship (`from` is where the
+    /// ship was) and the ship flies into it; phase 1: hyperspace.
+    Hyper { t: f32, phase: u8, target: String, duration: f32, distance: f32, window: Vec3, from: Vec3 },
 }
 
 /// The whole running game.
@@ -527,6 +532,10 @@ pub struct Sim {
     pub gate: Gate,
     pub dhd_pos: Vec3,
     pub station: Option<Vec3>,
+    /// Recent impacts on the city shield: (direction from its centre, age 0..1).
+    pub city_hits: Vec<(Vec3, f32)>,
+    /// Brief glow of the whole city shield after an impact (seconds left).
+    pub city_flash: f32,
     pub transition: Option<Transition>,
     pub banner: String,
     pub banner_timer: f32,
@@ -555,7 +564,7 @@ impl Sim {
         let ship = Ship::new(1, stats, Side::Player);
         let mut sim = Sim {
             next_id: ((rand::random::<u32>() as u64) << 20) + 100, system: "lantea".into(), time: 0.0, ships: vec![ship], rocks: vec![], ores: vec![], bullets: vec![],
-            missiles: vec![], particles: vec![], floats: vec![], gate: Gate::new(Vec3::ZERO), dhd_pos: Vec3::ZERO, station: None,
+            missiles: vec![], particles: vec![], floats: vec![], gate: Gate::new(Vec3::ZERO), dhd_pos: Vec3::ZERO, station: None, city_hits: Vec::new(), city_flash: 0.0,
             transition: None, banner: String::new(), banner_timer: 0.0, enemy_timer: 25.0, field_timer: 0.0, game_over_timer: 0.0,
             tractor_count: 0, can_dock: false, near_dhd: false, controls: Controls::default(), seed: profile.seed,
             dormant: HashMap::new(), seen: HashSet::new(), active: HashSet::new(), hold_full_warned: false, system_changed: true,
@@ -894,7 +903,9 @@ impl Sim {
         self.time += dt;
         let prev_z = self.player().pos.z;
         let in_tunnel = matches!(self.transition, Some(Transition::Gate { .. })) || matches!(self.transition, Some(Transition::Hyper { phase: 1, .. }));
-        if !in_tunnel {
+        // While the hyperspace window opens, the jump flies the ship (see update_transition).
+        let jumping = matches!(self.transition, Some(Transition::Hyper { phase: 0, .. }));
+        if !in_tunnel && !jumping {
             let mut controls = self.controls.clone();
             if self.transition.is_some() {
                 controls.fire = false;
@@ -919,6 +930,7 @@ impl Sim {
         self.ship_bumps();
         self.enemy_losses(profile, sounds);
         // Atlantis city shield keeps asteroids out.
+        let mut hits = Vec::new();
         if let Some(st) = self.station {
             for r in self.rocks.iter_mut() {
                 let reach = CITY_SHIELD + 60.0 + r.radius;
@@ -929,10 +941,21 @@ impl Sim {
                     let vn = r.vel.dot(n);
                     if vn < 0.0 {
                         r.vel -= n * vn * 1.6;
+                        if vn < -8.0 {
+                            hits.push(r.pos - n * r.radius);
+                        }
                     }
                 }
             }
         }
+        for h in hits {
+            self.register_city_hit(h);
+        }
+        for h in self.city_hits.iter_mut() {
+            h.1 += dt / 0.9;
+        }
+        self.city_hits.retain(|h| h.1 < 1.0);
+        self.city_flash -= dt;
         self.rocks.retain(|r| !r.dead);
         self.update_gate(dt, sounds);
         self.check_gate_travel(prev_z, sounds);
@@ -1580,6 +1603,40 @@ impl Sim {
 
     // ------------------------------------------------------------ projectiles
 
+    /// Where p sits relative to the city shield: below 1 inside, above 1 outside. None
+    /// without a city.
+    fn city_shield_level(&self, p: Vec3) -> Option<f32> {
+        let st = self.station?;
+        Some(((p - st + Vec3::Y * CITY_SHIELD_DROP) / CITY_SHIELD_RADII).length())
+    }
+
+    /// Something struck the city shield at `world`: light it up there.
+    pub fn register_city_hit(&mut self, world: Vec3) {
+        let Some(st) = self.station else { return };
+        let dir = ((world - st + Vec3::Y * CITY_SHIELD_DROP) / CITY_SHIELD_RADII).normalize_or(Vec3::Y);
+        self.city_flash = SHIELD_FLASH_TIME;
+        if let Some(h) = self.city_hits.iter_mut().find(|h| h.0.dot(dir) > 0.998 && h.1 < 0.15) {
+            h.1 = 0.0;
+            return;
+        }
+        self.city_hits.push((dir, 0.0));
+        if self.city_hits.len() > crate::fx::SHIELD_HITS {
+            self.city_hits.remove(0);
+        }
+    }
+
+    /// Does a shot moving from `a` to `b` cross into the city shield from outside? Returns
+    /// the point where it meets the bubble. Shots from inside fly out freely.
+    fn city_shield_stop(&self, a: Vec3, b: Vec3) -> Option<Vec3> {
+        let (la, lb) = (self.city_shield_level(a)?, self.city_shield_level(b)?);
+        if la >= 1.0 && lb < 1.0 {
+            let t = ((la - 1.0) / (la - lb).max(1e-6)).clamp(0.0, 1.0);
+            Some(a + (b - a) * t)
+        } else {
+            None
+        }
+    }
+
     fn update_bullets(&mut self, dt: f32, sounds: &mut Sounds) {
         let mut bullets = std::mem::take(&mut self.bullets);
         for b in bullets.iter_mut() {
@@ -1596,6 +1653,14 @@ impl Sim {
             }
             if b.kind == Kind::Plasma && rand::random::<f32>() < 0.6 {
                 self.particles.push(Particle { pos: b.pos, vel: b.vel * 0.1, life: 0.25, size: 7.0, grow: 0.0, color: [1.0, 0.65, 0.25], glow: 4.0, drag: 0.0 , debris: 0.0});
+            }
+            // The city shield stops every shot coming in from outside and lights up where it
+            // is struck.
+            if let Some(point) = self.city_shield_stop(b.prev, b.pos) {
+                b.dead = true;
+                self.register_city_hit(point);
+                self.spark(point, Vec3::ZERO, if b.kind == Kind::Plasma { 12 } else { 5 }, 40.0, 180.0, 0.35, 2.6, [0.45, 0.7, 1.0], 3.0);
+                continue;
             }
             // Hostile ships.
             let pad = if b.kind == Kind::Plasma { (b.splash * 0.4).max(8.0) } else { 3.0 };
@@ -1747,8 +1812,14 @@ impl Sim {
                     self.particles.push(Particle { pos: p - d * 6.0, vel: Vec3::ZERO, life: 1.2, size: 6.0, grow: 8.0, color: [0.75, 0.72, 0.7], glow: 0.0, drag: 0.0 , debris: 0.0});
                 }
             }
-            // Contact or proximity fuse.
+            // Contact or proximity fuse; the city shield stops missiles and drones from outside.
             let (p, blast) = (self.missiles[mi].pos, self.missiles[mi].blast);
+            let before = p - self.missiles[mi].vel * dt;
+            if let Some(point) = self.city_shield_stop(before, p) {
+                self.register_city_hit(point);
+                self.detonate(mi, sounds);
+                continue;
+            }
             if self.hostile_ships(side).into_iter().any(|i| self.ship_hit(i, p, (blast * 0.45).max(4.0)).is_some())
                 || self.rocks.iter().any(|r| !r.dead && r.pos.distance(p) < r.radius * 0.85 + 3.0)
             {
@@ -2311,8 +2382,10 @@ impl Sim {
         let b = data().system(target).map;
         let distance = Vec3::from(a).distance(Vec3::from(b));
         let duration = (distance / (90.0 * speed)).clamp(5.0, 45.0);
-        let window = p.pos + p.forward() * (p.radius() * 3.0 + 150.0);
-        self.transition = Some(Transition::Hyper { t: 0.0, phase: 0, target: target.to_string(), duration, distance, window });
+        // The window opens well ahead, so the ship is seen flying into it.
+        let window = p.pos + p.forward() * (p.radius() * 5.0 + 420.0);
+        let from = p.pos;
+        self.transition = Some(Transition::Hyper { t: 0.0, phase: 0, target: target.to_string(), duration, distance, window, from });
         sounds.play("hyper_window", 1.0, 1.0);
         let name = data().system(target).name.clone();
         self.banner(format!("Hyperdrive engaged: {}", name), 2.0);
@@ -2337,25 +2410,36 @@ impl Sim {
                     self.transition = Some(Transition::Gate { t, target });
                 }
             }
-            Transition::Hyper { t, phase, target, duration, distance, window } => {
+            Transition::Hyper { t, phase, target, duration, distance, window, from } => {
                 let t = t + dt;
                 if phase == 0 {
-                    if t > 1.0 {
-                        let p = self.player_mut();
-                        p.vel += (window - p.pos).normalize_or(Vec3::X) * 900.0 * dt;
-                        if p.pos.distance(window) < p.radius() + 40.0 || t > 3.0 {
+                    // The window opens; then the ship turns into it, accelerates and is gone.
+                    let p = self.player_mut();
+                    let to = (window - p.pos).normalize_or(p.forward());
+                    let want = Quat::from_rotation_arc(Vec3::X, to);
+                    p.rot = p.rot.slerp(want, (dt * 2.0).min(1.0)).normalize();
+                    p.ang = Vec3::ZERO;
+                    p.pos += p.vel * dt;
+                    if t > 1.4 {
+                        let speed = p.vel.dot(to).max(0.0) + 1400.0 * dt;
+                        p.vel = to * speed;
+                        p.thrust_level = 1.0;
+                        if p.pos.distance(window) < p.radius() + 40.0 || t > 5.5 {
                             p.hidden = true;
-                            self.transition = Some(Transition::Hyper { t: 0.0, phase: 1, target, duration, distance, window });
+                            p.vel = Vec3::ZERO;
+                            self.transition = Some(Transition::Hyper { t: 0.0, phase: 1, target, duration, distance, window, from });
                             return;
                         }
+                    } else {
+                        p.vel *= (1.0 - dt * 2.0).max(0.0);
                     }
-                    self.transition = Some(Transition::Hyper { t, phase, target, duration, distance, window });
+                    self.transition = Some(Transition::Hyper { t, phase, target, duration, distance, window, from });
                 } else if t >= duration {
                     sounds.play("hyper_window", 1.0, 1.08);
                     self.player_mut().hidden = false;
                     self.enter_system(&target, Some("hyper"));
                 } else {
-                    self.transition = Some(Transition::Hyper { t, phase, target, duration, distance, window });
+                    self.transition = Some(Transition::Hyper { t, phase, target, duration, distance, window, from });
                 }
             }
         }
@@ -2507,5 +2591,34 @@ mod tests {
         let (left, _) = fly(|c| c.yaw = -1.0);
         println!("yaw right: forward {right:?}; yaw left: forward {left:?}");
         assert!(right.z > 0.3 && left.z < -0.3);
+    }
+
+    fn bullet(pos: Vec3, vel: Vec3) -> Bullet {
+        Bullet { pos, prev: pos, vel, damage: 5.0, kind: Kind::Bullet, side: Side::Enemy, life: 3.0, age: 0.0, splash: 0.0, mass: 1.0, dead: false }
+    }
+
+    #[test]
+    fn city_shield_stops_shots_from_outside_and_lights_up() {
+        let profile = Profile::default();
+        let mut sim = Sim::new(&profile);
+        let mut sounds = Sounds::default();
+        let mut p2 = profile.clone();
+        assert!(sim.station.is_some(), "the game starts at Atlantis");
+        sim.ships.truncate(1);
+        sim.rocks.clear();
+        sim.player_mut().pos = Vec3::new(5000.0, 0.0, 5000.0);
+        let st = sim.station.unwrap();
+        // One shot from outside toward the city, one from inside going out.
+        sim.bullets.push(bullet(st + Vec3::new(-600.0, 0.0, 0.0), Vec3::new(900.0, 0.0, 0.0)));
+        sim.bullets.push(bullet(st + Vec3::new(0.0, 0.0, 50.0), Vec3::new(0.0, 0.0, 900.0)));
+        for _ in 0..40 {
+            sim.rocks.clear();
+            sim.step(1.0 / 60.0, &mut p2, &mut sounds);
+        }
+        assert_eq!(sim.city_hits.len(), 1, "the shot from outside hits the shield once");
+        let (dir, _) = sim.city_hits[0];
+        assert!(dir.x < -0.9, "hit on the side it came from: {dir:?}");
+        // The outgoing shot is still flying, well outside the bubble now.
+        assert!(sim.bullets.iter().any(|b| !b.dead && b.pos.z > st.z + CITY_SHIELD), "shots from inside fly out");
     }
 }

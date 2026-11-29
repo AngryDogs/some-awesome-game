@@ -5,21 +5,29 @@
     "author": "rossrobotics",
     "license": "CC BY 4.0",
     "forward": "+z",
-    "triangles": 20000
+    "triangles": 20000,
+    "texture": 2048,
+    "detail": 1024,
+    "bake": true
   },
   "glider": {
     "uid": "814874dcf1334df38727c2132454787d",
     "title": "Inspired by Stargate SG-1: Goa'Uld Death Glider",
     "author": "ska-ara",
     "license": "CC BY-NC-SA 4.0",
-    "forward": "+z"
+    "forward": "+z",
+    "texture": 2048,
+    "detail": 2048
   },
   "jumper": {
     "uid": "1bcbde7bf7044592a5b444ffb7c0a658",
     "title": "Puddle Jumper - Stargate SG1",
     "author": "rossrobotics",
     "license": "CC BY 4.0",
-    "forward": "+z"
+    "forward": "+z",
+    "texture": 2048,
+    "detail": 1024,
+    "bake": true
   },
   "x303": {
     "uid": "75cdc6dbb9f94b0bbab2c611e65381ca",
@@ -27,14 +35,19 @@
     "author": "rossrobotics",
     "license": "CC BY 4.0",
     "forward": "+x",
-    "triangles": 30000
+    "triangles": 30000,
+    "texture": 2048,
+    "detail": 1024,
+    "bake": true
   },
   "alkesh": {
     "uid": "a2c2858c553f42d7a1d0b11af4196411",
     "title": "Inspired By Stargate SG-1: Goa'Uld Alkesh",
     "author": "ska-ara",
     "license": "CC BY-NC-SA 4.0",
-    "forward": "-x"
+    "forward": "-x",
+    "texture": 2048,
+    "detail": 2048
   },
   "x304": {
     "uid": "2b9a79284ea24a4485d5cbff48159524",
@@ -43,9 +56,10 @@
     "license": "CC BY-NC 4.0",
     "forward": "-x",
     "triangles": 40000,
-    "texture": 1024,
+    "texture": 4096,
     "rebuild_normals": true,
-    "error": 0.01
+    "error": 0.01,
+    "detail": 2048
   },
   "hatak": {
     "uid": "b8134aff08d645d8b72869f69d1989df",
@@ -53,7 +67,8 @@
     "author": "TaurWing",
     "license": "CC BY 4.0",
     "forward": "-z",
-    "texture": 1024
+    "texture": 2048,
+    "detail": 2048
   },
   "gate": {
     "uid": "517b56e322a548ac81dd8454dbbd95bf",
@@ -61,7 +76,8 @@
     "author": "anquietas-sys",
     "license": "CC BY-NC 4.0",
     "forward": "+x",
-    "texture": 512
+    "texture": 2048,
+    "detail": 2048
   },
   "atlantis": {
     "uid": "a4d4105890994f97b60632dcadb33875",
@@ -69,6 +85,7 @@
     "author": "Ace_Fighter",
     "license": "CC BY-NC 4.0",
     "forward": "+x",
-    "texture": 1024
+    "texture": 4096,
+    "detail": 2048
   }
 }

@@ -93,6 +93,7 @@ fn step(
         ("side", Vec3::X, Vec3::Y),
         ("top", Vec3::Y, -Vec3::Z),
         ("quarter", Vec3::new(1.0, 0.7, 1.0).normalize(), Vec3::Y),
+        ("rear", Vec3::new(-1.0, 0.35, 0.45).normalize(), Vec3::Y),
     ];
     if job.view >= views.len() {
         if job.frame > 10 {

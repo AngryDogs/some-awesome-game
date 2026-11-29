@@ -10,7 +10,7 @@
 #import game::common::{object_position, fbm3, noise3}
 
 struct ShieldParams {
-    color: vec4<f32>,  // rgb: shield colour, a: shield level (0 = down, 1 = up)
+    color: vec4<f32>,  // rgb: shield colour, a: shield level (0 = down, 1 = up), scales everything
     state: vec4<f32>,  // x: flash (0..1), y: idle brightness, z: edge brightness, w: sparkle
     hits: array<vec4<f32>, 6>, // xyz: hit direction on the unit shell, w: age 0..1 (>=1 = none)
 }
@@ -58,5 +58,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let warm = vec3<f32>(1.0, 0.86, 0.5);
     let color = mix(shield.color.rgb, warm, clamp(heat * 0.8, 0.0, 0.8));
     // Additive: Bevy blends "add" as premultiplied alpha, so alpha must be 0.
-    return vec4<f32>(color * (idle + lit), 0.0);
+    // The level also scales the impacts (a ship's raised shield is 1; the city's huge bubble
+    // is turned down so a volley doesn't white out the view).
+    return vec4<f32>(color * (idle + lit * level), 0.0);
 }

@@ -6,6 +6,7 @@ mod data;
 mod fx;
 mod hud;
 mod meshes;
+mod mips;
 mod models;
 mod profile;
 mod shipgen;
@@ -116,7 +117,6 @@ fn main() {
                     .run_if(in_state(Screen::Flight)),
                 (visuals::update_camera, visuals::update_tunnel).chain().after(visuals::sync_ships).run_if(in_state(Screen::Flight)),
                 (shipyard::rebuild, shipyard::turntable, shipyard::place_markers, shipyard::scroll_panels).chain().run_if(in_state(Screen::Docked)),
-                visuals::aim_turrets,
                 ui::rebuild_overlay.run_if(in_state(Screen::Flight)),
                 (ui::button_visuals, ui::collect_actions, ui::handle_actions).chain(),
                 menu_keys,
@@ -124,11 +124,13 @@ fn main() {
                 sound::play_sounds,
                 sound::update_loops,
                 testdrive::drive,
+                testdrive::portraits,
             ),
         )
         ;
     // The game's own shaders (hull plating, rock, shields, hyperspace).
     fx::plugin(&mut app);
+    mips::plugin(&mut app);
     // Fonts must exist before the first OnEnter(Menu), which runs ahead of Startup.
     let font = app.world_mut().resource_mut::<Assets<Font>>().add(ui::title_font());
     app.insert_resource(ui::Fonts { title: font }).init_state::<Screen>();

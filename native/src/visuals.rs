@@ -32,6 +32,10 @@ pub struct ParticleVis(pub usize);
 pub struct ShieldVis(pub u64, pub Handle<crate::fx::ShieldMaterial>);
 #[derive(Component)]
 pub struct EngineGlow(pub u64, pub f32);
+/// Atlantis's shield bubble and its material.
+#[derive(Component)]
+pub struct CityShield(pub Handle<crate::fx::ShieldMaterial>);
+
 #[derive(Component)]
 pub struct SystemVis;
 /// The gate's spinning glyph ring. `base` is the imported model's own rotation for that
@@ -70,7 +74,6 @@ pub struct Art {
     rock_mats: HashMap<String, Handle<crate::fx::RockMaterial>>,
     pub rock_chunks: Vec<Handle<Mesh>>,
     /// Module models per (kind, level): base, optional turning barrel, material.
-    pub modules: HashMap<(String, u32), (Handle<Mesh>, Option<Handle<Mesh>>, Handle<StandardMaterial>)>,
     /// Code-built ships (hull, accent, glow meshes).
     proc_ships: HashMap<String, (Handle<Mesh>, Handle<Mesh>, Handle<Mesh>)>,
     hulls: HashMap<String, (Handle<Mesh>, Handle<Mesh>, Handle<StandardMaterial>, Handle<StandardMaterial>)>,
@@ -84,6 +87,9 @@ pub struct Art {
     missile_mat: Handle<StandardMaterial>,
     drone_mat: Handle<StandardMaterial>,
     engine_glow: Handle<StandardMaterial>,
+    nozzle_disc: Handle<Mesh>,
+    nozzle_glow: Handle<StandardMaterial>,
+    nozzle_plume: Handle<StandardMaterial>,
     debris_mat: Handle<StandardMaterial>,
     exhaust_mats: HashMap<String, Handle<StandardMaterial>>,
 }
@@ -154,26 +160,6 @@ pub fn setup_art(
         rocks,
         rock_mats,
         rock_chunks: (0..4).map(|i| meshes.add(crate::meshes::chunk_mesh(i))).collect(),
-        modules: {
-            let mut out = HashMap::new();
-            for m in &data().modules {
-                let c = rgb(&m.color);
-                let l = Color::srgb(c[0], c[1], c[2]).to_linear();
-                // Dark gunmetal body with a glow of the module's colour.
-                let mat = mats.add(StandardMaterial {
-                    base_color: Color::srgb(0.3 + c[0] * 0.06, 0.31 + c[1] * 0.06, 0.34 + c[2] * 0.06),
-                    emissive: LinearRgba::rgb(l.red * 0.08, l.green * 0.08, l.blue * 0.08),
-                    metallic: 0.7,
-                    perceptual_roughness: 0.4,
-                    ..default()
-                });
-                for level in 1..=data().max_level {
-                    let mm = crate::meshes::module_meshes(&m.id, level);
-                    out.insert((m.id.clone(), level), (meshes.add(mm.base), mm.barrel.map(|b| meshes.add(b)), mat.clone()));
-                }
-            }
-            out
-        },
         proc_ships: data()
             .hulls
             .iter()
@@ -188,6 +174,14 @@ pub fn setup_art(
         missile_mesh,
         missile_mat: mats.add(StandardMaterial { base_color: Color::srgb(0.75, 0.75, 0.78), metallic: 0.8, perceptual_roughness: 0.3, ..default() }),
         drone_mat: mats.add(glow_material([1.0, 0.7, 0.3], 8.0)),
+        nozzle_disc: meshes.add(Cylinder::new(1.0, 1.0).mesh().resolution(32).build().rotated_by(Quat::from_rotation_z(FRAC_PI_2))),
+        nozzle_glow: mats.add(glow_material([1.0, 0.78, 0.5], 9.0)),
+        nozzle_plume: mats.add(StandardMaterial {
+            base_color: Color::LinearRgba(LinearRgba::new(2.2, 1.3, 0.6, 0.45)),
+            unlit: true,
+            alpha_mode: AlphaMode::Add,
+            ..default()
+        }),
         debris_mat: mats.add(StandardMaterial { base_color: Color::srgb(0.42, 0.38, 0.34), perceptual_roughness: 0.95, ..default() }),
         engine_glow: mats.add(StandardMaterial { base_color: Color::LinearRgba(LinearRgba::new(1.2, 2.4, 4.5, 1.0)), unlit: true, ..default() }),
         exhaust_mats,
@@ -356,9 +350,10 @@ pub fn build_system(
         let a = meshes::atlantis();
         let metal = mats.add(StandardMaterial { base_color: Color::WHITE, metallic: 0.7, perceptual_roughness: 0.35, ..default() });
         let glow = mats.add(StandardMaterial { base_color: Color::LinearRgba(LinearRgba::new(2.5, 2.5, 2.5, 1.0)), unlit: true, ..default() });
-        // The city shield: a faint dome, brightest at its edge, enclosing the whole city.
-        let mut city_shield = crate::fx::ShieldMaterial::new([0.35, 0.6, 1.0], 0.0, 0.16, 0.4);
-        city_shield.params.color.w = 1.0;
+        // The city shield works like the ships' shields: invisible until something strikes
+        // it, then glowing where it was hit, with a wave running round the bubble.
+        let mut city_shield = crate::fx::ShieldMaterial::new([0.35, 0.6, 1.0], 0.0, 0.0, 1.0);
+        city_shield.params.color.w = 0.8;
         let bubble = shield_mats.add(city_shield);
         commands
             .spawn((Transform::from_translation(st), Visibility::Visible, SystemVis))
@@ -372,7 +367,7 @@ pub fn build_system(
                     c.spawn((Mesh3d(meshes.add(a.towers)), MeshMaterial3d(metal), Transform::default()));
                     c.spawn((Mesh3d(meshes.add(a.glow)), MeshMaterial3d(glow), Transform::default()));
                 }
-                c.spawn((Mesh3d(art.shield_sphere.clone()), MeshMaterial3d(bubble), Transform::from_xyz(0.0, -60.0, 0.0).with_scale(Vec3::new(CITY_SHIELD, CITY_SHIELD * 0.6, CITY_SHIELD))));
+                c.spawn((Mesh3d(art.shield_sphere.clone()), MeshMaterial3d(bubble.clone()), Transform::from_xyz(0.0, -crate::sim::CITY_SHIELD_DROP, 0.0).with_scale(crate::sim::CITY_SHIELD_RADII), CityShield(bubble)));
                 c.spawn((PointLight { color: Color::srgb(0.7, 0.8, 1.0), intensity: 4.0e7, range: 1800.0, radius: 80.0, ..default() }, Transform::from_xyz(0.0, 120.0, 0.0)));
             });
     }
@@ -497,14 +492,7 @@ pub struct ShipSpawner<'w> {
     pub hull_mats: ResMut<'w, Assets<crate::fx::HullMaterial>>,
 }
 
-/// A turret barrel that turns to follow its turret's aim (or sweeps, in the shipyard).
-#[derive(Component)]
-pub struct TurretAim {
-    pub ship: u64,
-    pub turret: usize,
-}
-
-/// Spawns a ship's visuals (hull, modules, shield, engine glow) under a new entity and
+/// Spawns a ship's visuals (hull, shield, engine glow) under a new entity and
 /// returns it. `id` ties the shield, engines and turrets to the simulated ship.
 pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, light: bool) -> Entity {
     let art = &sp.art;
@@ -521,7 +509,6 @@ pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, li
     } else {
         (None, None)
     };
-    let u = h.module_scale;
     commands
         .spawn((Transform::from_translation(ship.pos).with_rotation(ship.rot), Visibility::Visible))
         .with_children(|p| {
@@ -532,38 +519,37 @@ pub fn spawn_ship(commands: &mut Commands, sp: &mut ShipSpawner, ship: &Ship, li
                 p.spawn((transform, Visibility::Inherited)).with_children(|m| {
                     m.spawn((Mesh3d(hull_mesh), MeshMaterial3d(main.unwrap())));
                     m.spawn((Mesh3d(accent_mesh), MeshMaterial3d(dark.unwrap())));
-                    m.spawn((Mesh3d(glow_mesh), MeshMaterial3d(art.engine_glow.clone())));
+                    // Ancient engines and lights glow warm white, Asgard ones blue.
+                    let glow = if h.faction == "Ancient" { art.nozzle_glow.clone() } else { art.engine_glow.clone() };
+                    m.spawn((Mesh3d(glow_mesh), MeshMaterial3d(glow)));
                 });
             } else {
                 p.spawn((Mesh3d(body), MeshMaterial3d(body_mat), Transform::default()));
                 p.spawn((Mesh3d(edges), MeshMaterial3d(edge_mat), Transform::default()));
             }
-            // Fitted modules at their mounts; turret barrels turn to aim.
-            let mut turret = 0;
-            for m in &ship.stats.modules {
-                let Some((base, barrel, mat)) = art.modules.get(&(m.kind.clone(), m.level)).cloned() else { continue };
-                // Built into the hull: small, and set a little into the surface.
-                let k = u * 0.55;
-                let at = crate::models::mount_position(h, &m.slot) - Vec3::Y * k * 0.4;
-                p.spawn((Mesh3d(base), MeshMaterial3d(mat.clone()), Transform::from_translation(at).with_scale(Vec3::splat(k))))
-                    .with_children(|b| {
-                        if let Some(barrel) = barrel {
-                            b.spawn((Mesh3d(barrel), MeshMaterial3d(mat.clone()), Transform::from_xyz(0.0, 0.6, 0.0), TurretAim { ship: id, turret }));
-                        }
-                    });
-                if crate::data::TURRETS.contains(&m.kind.as_str()) {
-                    turret += 1;
-                }
-            }
+            // Modules are not drawn: they are part of the ship, and weapons fire from their
+            // mounts.
             p.spawn((Mesh3d(art.shield_sphere.clone()), MeshMaterial3d(shield_mat.clone()), Transform::from_translation(c).with_scale(radii), ShieldVis(id, shield_mat)));
+            // Round nozzles (BC-304): a glowing face in each nozzle and a short, soft plume.
+            let nozzles = crate::models::nozzles(h);
+            for &(at, r) in &nozzles {
+                p.spawn((Transform::from_translation(at), Visibility::Inherited)).with_children(|e| {
+                    e.spawn((
+                        Mesh3d(art.nozzle_disc.clone()),
+                        MeshMaterial3d(art.nozzle_glow.clone()),
+                        Transform::from_scale(Vec3::new(r * 0.15, r * 0.92, r * 0.92)),
+                    ));
+                    e.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(art.nozzle_plume.clone()), Transform::default(), EngineGlow(id, -r * 2.2)));
+                });
+            }
             // Engine plumes at the stern, streaming backward.
-            for (at, size) in crate::models::engine_positions(h) {
+            for (at, size) in if nozzles.is_empty() { crate::models::engine_positions(h) } else { Vec::new() } {
                 p.spawn((Transform::from_translation(at), Visibility::Inherited)).with_children(|e| {
                     e.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(exhaust.clone()), Transform::default(), EngineGlow(id, size)));
                 });
             }
             if light {
-                p.spawn((PointLight { color: Color::srgb(0.9, 0.95, 1.0), intensity: 2.0e6, range: 600.0, ..default() }, Transform::from_xyz(h.radius * 1.5, h.radius * 0.6 + 20.0, 0.0)));
+                p.spawn((PointLight { color: Color::srgb(0.9, 0.95, 1.0), intensity: 7.0e5, range: 600.0, ..default() }, Transform::from_xyz(h.radius * 1.5, h.radius * 0.6 + 20.0, 0.0)));
             }
         })
         .id()
@@ -593,30 +579,6 @@ pub fn sync_ships(mut commands: Commands, sim: Res<Sim>, mut sp: ShipSpawner, mu
     }
 }
 
-/// Turns turret barrels toward their aim, smoothly, never down into the hull.
-pub fn aim_turrets(sim: Option<Res<Sim>>, time: Res<Time>, mut q: Query<(&TurretAim, &mut Transform)>) {
-    let dt = time.delta_secs();
-    let index: HashMap<u64, usize> = sim.as_ref().map(|s| s.ships.iter().enumerate().map(|(i, s)| (s.id, i)).collect()).unwrap_or_default();
-    for (ta, mut t) in &mut q {
-        let want = match sim.as_ref().zip(index.get(&ta.ship)) {
-            Some((sim, &i)) if ta.ship != SHOWROOM_SHIP => {
-                let s = &sim.ships[i];
-                let Some(turret) = s.turrets.get(ta.turret) else { continue };
-                let mut d = s.rot.inverse() * turret.aim;
-                d.y = d.y.max(-0.15);
-                d.normalize_or(Vec3::X)
-            }
-            // In the shipyard: a slow, lazy sweep, each turret a little out of step.
-            _ => {
-                let a = time.elapsed_secs() * 0.6 + ta.turret as f32 * 1.7;
-                Vec3::new(a.cos(), 0.15 + 0.1 * (a * 1.3).sin(), a.sin()).normalize()
-            }
-        };
-        let target = Quat::from_rotation_arc(Vec3::X, want);
-        t.rotation = t.rotation.slerp(target, (dt * 8.0).min(1.0));
-    }
-}
-
 /// The ship id used for the shipyard's display ship.
 pub const SHOWROOM_SHIP: u64 = u64::MAX;
 
@@ -624,8 +586,21 @@ pub fn update_ship_fx(
     sim: Res<Sim>,
     mut mats: ResMut<Assets<crate::fx::ShieldMaterial>>,
     shields: Query<&ShieldVis>,
+    city: Query<&CityShield>,
     mut engines: Query<(&EngineGlow, &mut Transform)>,
 ) {
+    for cs in &city {
+        if let Some(m) = mats.get_mut(&cs.0) {
+            let p = &mut m.params;
+            p.state.x = (sim.city_flash / SHIELD_FLASH_TIME).max(0.0) * 0.12;
+            for (k, slot) in p.hits.iter_mut().enumerate() {
+                *slot = match sim.city_hits.get(k) {
+                    Some((dir, age)) => dir.extend(*age),
+                    None => Vec4::new(0.0, 0.0, 1.0, 1.0),
+                };
+            }
+        }
+    }
     let index: HashMap<u64, usize> = sim.ships.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
     for sv in &shields {
         let Some(&i) = index.get(&sv.0) else { continue };
@@ -648,6 +623,15 @@ pub fn update_ship_fx(
     for (eg, mut t) in &mut engines {
         let Some(&i) = index.get(&eg.0) else { continue };
         let s = &sim.ships[i];
+        if eg.1 < 0.0 {
+            // Nozzle plume: a short, soft glow just behind the nozzle, longer with thrust.
+            let r = -eg.1;
+            let flicker = 0.95 + 0.05 * (sim.time * 30.0 + r).sin();
+            let length = r * (0.35 + s.thrust_level * 0.9) * flicker;
+            t.scale = Vec3::new(length, r * 0.42, r * 0.42);
+            t.translation = Vec3::new(-length * 0.7, 0.0, 0.0);
+            continue;
+        }
         let k = 0.25 + s.thrust_level * 0.9;
         let flicker = 0.9 + 0.1 * (sim.time * 40.0 + eg.1).sin();
         let length = eg.1 * (0.5 + s.thrust_level * 2.2) * flicker;
@@ -901,6 +885,24 @@ pub fn update_camera(
     if in_tunnel {
         t.translation = Vec3::new(0.0, 250_000.0, 0.0);
         t.rotation = rig.rot;
+        for mut s in &mut sky {
+            s.translation = t.translation;
+        }
+        return;
+    }
+    // Hyperspace jump: cut to a camera off to the side, behind and above the ship, with the
+    // window opening further ahead; it drifts slowly while the ship flies into the vortex.
+    if let Some(Transition::Hyper { phase: 0, t: tw, window, from, .. }) = &sim.transition {
+        let d = *window - *from;
+        let len = d.length().max(1.0);
+        let fwd = d / len;
+        let side = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+        let up = side.cross(fwd).normalize_or(Vec3::Y);
+        let pos = *from - fwd * len * (0.42 - tw * 0.02) + side * len * 0.5 + up * len * 0.2;
+        let look = from.lerp(*window, 0.55);
+        t.translation = pos;
+        t.look_at(look, up);
+        rig.rot = t.rotation;
         for mut s in &mut sky {
             s.translation = t.translation;
         }

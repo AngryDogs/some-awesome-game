@@ -5,10 +5,13 @@
 //   cd tools/models && npm install && node prepare-models.mjs <folder with downloads>
 //
 // The download folder holds <name>.glb files as listed in models.json (see README there).
+// If it also holds a <name>/scene.gltf (Sketchfab's "glTF" download, unzipped), that is
+// used instead: it keeps the author's full-size textures, where the GLB download has them
+// shrunk to 1024 pixels.
 
 import { NodeIO, getBounds } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-import { weld, simplify, dedup, prune, textureCompress, compactPrimitive, normals } from '@gltf-transform/functions';
+import { weld, simplify, dedup, prune, textureCompress, compactPrimitive, normals, flatten, clearNodeTransform } from '@gltf-transform/functions';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 import fs from 'node:fs';
@@ -129,7 +132,8 @@ function triangles(doc) {
 
 const manifest = {};
 for (const [name, cfg] of Object.entries(models)) {
-  const file = path.join(source, `${name}.glb`);
+  const full = path.join(source, name, 'scene.gltf');
+  const file = fs.existsSync(full) ? full : path.join(source, `${name}.glb`);
   if (!fs.existsSync(file)) { console.log(`skip ${name}: ${file} missing`); continue; }
   const doc = await io.read(file);
   const root = doc.getRoot();
@@ -141,6 +145,10 @@ for (const [name, cfg] of Object.entries(models)) {
     mesh.setWeights([]);
     for (const prim of mesh.listPrimitives()) for (const t of prim.listTargets()) { prim.removeTarget(t); t.dispose(); }
   }
+
+  // Specular-colour maps add little in the game, and their alpha channel would keep them as
+  // huge PNGs.
+  for (const ext of root.listExtensionsUsed()) if (ext.extensionName === 'KHR_materials_specular') ext.dispose();
 
   // Wrap everything in one node carrying the orientation, centring and scale.
   const wrapper = doc.createNode(`${name}_frame`);
@@ -173,11 +181,29 @@ for (const [name, cfg] of Object.entries(models)) {
     ops.push(simplify({ simplifier: MeshoptSimplifier, ratio: cfg.triangles / before, error: cfg.error || 0.002 }));
   }
   if (cfg.rebuild_normals) ops.push(normals({ overwrite: true }));
-  // Textures: at most `texture` pixels square, stored as JPEG unless a material needs alpha.
+  // Textures: colour maps at most `texture` pixels square, the other maps (normal,
+  // metal/roughness, emissive, occlusion) at most `detail`; stored as JPEG unless a
+  // material needs alpha. The game builds the mipmaps when it loads them.
   const texSize = cfg.texture || 512;
+  const detailSize = cfg.detail || texSize;
   const alpha = root.listMaterials().some(m => m.getAlphaMode() !== 'OPAQUE');
-  ops.push(textureCompress({ encoder: sharp, resize: [texSize, texSize], targetFormat: alpha ? undefined : 'jpeg', quality: 85 }), prune());
+  const format = alpha ? undefined : 'jpeg';
+  ops.push(
+    textureCompress({ encoder: sharp, slots: /^baseColor/, resize: [texSize, texSize], targetFormat: format, quality: 90 }),
+    textureCompress({ encoder: sharp, slots: /^(?!baseColor)/, resize: [detailSize, detailSize], targetFormat: 'jpeg', quality: 90 }),
+    prune(),
+  );
   await doc.transform(...ops);
+  // Untextured models are painted by the game's hull shader, which works in the ship's own
+  // frame: bake every node's transform into its mesh so mesh coordinates are ship
+  // coordinates (bow at x = +0.5).
+  if (cfg.bake) {
+    await doc.transform(flatten());
+    for (const node of root.listNodes()) if (node.getMesh()) clearNodeTransform(node);
+    for (const node of root.listNodes()) if (!node.getMesh()) {
+      node.setTranslation([0, 0, 0]).setRotation([0, 0, 0, 1]).setScale([1, 1, 1]);
+    }
+  }
   const after = getBounds(doc.getRoot().getDefaultScene() || doc.getRoot().listScenes()[0]);
   const out = path.join(outDir, `${name}.glb`);
   await io.write(out, doc);

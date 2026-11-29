@@ -141,6 +141,32 @@ pub fn mount_position(hull: &HullDef, slot: &crate::data::Slot) -> Vec3 {
 
 /// Engine exhaust points (ship frame) and sizes: the hull's engines, moved onto the model's
 /// stern.
+/// Engines that sit in real nozzles on the model, as (centre, radius) in the model's
+/// normalised frame. Measured from the model's stern. The BC-304 has two big round engines
+/// under the main hull's stern, two small ones beside them, and two on the back of each
+/// hangar pod; they glow warm white like on screen.
+fn model_nozzles(hull: &str) -> &'static [([f32; 3], f32)] {
+    match hull {
+        "x304" => &[
+            ([-0.492, -0.07, 0.058], 0.019),
+            ([-0.492, -0.07, -0.058], 0.019),
+            ([-0.463, -0.058, 0.084], 0.009),
+            ([-0.463, -0.058, -0.084], 0.009),
+            ([-0.466, -0.067, 0.176], 0.012),
+            ([-0.466, -0.067, -0.176], 0.012),
+            ([-0.466, -0.067, 0.208], 0.012),
+            ([-0.466, -0.067, -0.208], 0.012),
+        ],
+        _ => &[],
+    }
+}
+
+/// The model's engine nozzles in ship space (centre, radius), if it has any.
+pub fn nozzles(hull: &HullDef) -> Vec<(Vec3, f32)> {
+    let Some(t) = ship_transform(hull) else { return Vec::new() };
+    model_nozzles(&hull.id).iter().map(|(p, r)| (t.transform_point(Vec3::from(*p)), r * t.scale.x)).collect()
+}
+
 pub fn engine_positions(hull: &HullDef) -> Vec<(Vec3, f32)> {
     match shape(&hull.id).zip(ship_transform(hull)) {
         Some((sh, t)) => {
@@ -227,35 +253,47 @@ pub fn fit_shield(hull: &mut HullDef) {
     sh.height = sh.height.max(mean * 0.8);
 }
 
-/// Procedural plating for models that come without textures (see shaders/hull.wgsl).
-/// Tau'ri ships: naval grey plates, darker armour bands, rivets, lit windows on big ships.
-/// Ancient ships: smooth bronze-grey panels.
+/// Procedural paint for models that come without textures (see shaders/hull.wgsl), with
+/// each ship's colours taken from reference stills of the show.
 #[derive(Component, Clone)]
 pub struct Plating(pub crate::fx::HullParams);
 
 pub fn hull_plating(hull: &HullDef) -> Plating {
-    let c = rgb(&hull.color);
-    let ancient = hull.faction == "Ancient";
-    // Plates of a few metres whatever the ship's size, bigger on capital ships.
-    let plate = (hull.radius * 0.07).clamp(1.4, 9.0);
-    let (base, accent, metallic, roughness) = if hull.id == "asgard" {
-        // Asgard: dark grey plating, lighter grey pillars and wall at the stern.
-        ([0.33, 0.34, 0.37], [0.6, 0.62, 0.65], 0.65, 0.5)
-    } else if hull.id == "aurora" {
-        // Aurora-class: light brown hull, dark brown bow and stern.
-        ([0.6, 0.5, 0.38], [0.33, 0.24, 0.17], 0.6, 0.45)
-    } else if ancient {
-        ([0.5, 0.47, 0.42], [0.36, 0.34, 0.31], 0.75, 0.38)
-    } else {
-        ([0.42 + c[0] * 0.05, 0.44 + c[1] * 0.05, 0.47 + c[2] * 0.05], [0.25, 0.27, 0.3], 0.55, 0.55)
+    // (style, main paint, second paint, roughness, metallic, plate size in metres, bump,
+    // window colour, window density)
+    let warm = [1.0, 0.78, 0.5];
+    let cold = [0.7, 0.85, 1.0];
+    let (style, base, accent, roughness, metallic, plate, bump, lights, windows) = match hull.id.as_str() {
+        // Light grey airframe, dark grey nose cone and engines.
+        "x302" => (0.0, [0.52, 0.54, 0.56], [0.2, 0.21, 0.23], 0.5, 0.15, 1.6, 0.35, cold, 0.0),
+        // Grey-olive skin, dark grooves.
+        "jumper" => (1.0, [0.36, 0.36, 0.31], [0.12, 0.12, 0.1], 0.5, 0.15, 1.4, 0.4, cold, 0.0),
+        // Weathered dark naval grey with lighter plates, cold-white windows.
+        "x303" => (2.0, [0.22, 0.23, 0.24], [0.33, 0.34, 0.35], 0.7, 0.1, 5.0, 0.5, cold, 0.3),
+        // Gunmetal with rust-brown plating, a few warm lights.
+        "aurora" => (3.0, [0.25, 0.25, 0.26], [0.42, 0.24, 0.15], 0.6, 0.2, 5.5, 0.6, warm, 0.08),
+        // Smooth silver.
+        "asgard" => (4.0, [0.46, 0.48, 0.51], [0.34, 0.38, 0.45], 0.35, 0.35, 12.0, 0.3, cold, 0.0),
+        _ => {
+            let c = rgb(&hull.color);
+            let ancient = hull.faction == "Ancient";
+            let style = if ancient { 1.0 } else { 2.0 };
+            let plate = (hull.radius * 0.07).clamp(1.4, 9.0);
+            (style, [0.42 + c[0] * 0.05, 0.44 + c[1] * 0.05, 0.47 + c[2] * 0.05], [0.3, 0.31, 0.33], 0.55, 0.55, plate, 0.4, cold, 0.0)
+        }
     };
-    let windows = if hull.radius > 60.0 { 0.28 } else { 0.0 };
     let seed = hull.id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 97;
+    // The colours above are as seen on screen (sRGB); the shader works in linear light.
+    let lin = |c: [f32; 3]| {
+        let l = Color::srgb(c[0], c[1], c[2]).to_linear();
+        [l.red, l.green, l.blue]
+    };
+    let (base, accent) = (lin(base), lin(accent));
     Plating(crate::fx::HullParams {
         base: Vec4::new(base[0], base[1], base[2], roughness),
         accent: Vec4::new(accent[0], accent[1], accent[2], metallic),
-        lights: if ancient || hull.faction == "Asgard" { Vec4::new(0.55, 0.8, 1.0, windows) } else { Vec4::new(1.0, 0.82, 0.55, windows) },
-        shape: Vec4::new(plate, if ancient { 1.0 } else { 0.0 }, 0.6, seed as f32),
+        lights: Vec4::new(lights[0], lights[1], lights[2], windows),
+        shape: Vec4::new(plate, style, bump, seed as f32),
     })
 }
 
