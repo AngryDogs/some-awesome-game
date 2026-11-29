@@ -2756,12 +2756,16 @@ impl Sim {
                 if phase == 0 {
                     // The window opens ahead; the ship swings out on a wide arc and flies
                     // into it, slowly at first and faster and faster at the end.
-                    let (pos, dir, speed, done) = hyper_path(from, window, t);
+                    let (pos, dir, speed, s, done) = hyper_path(from, window, t);
+                    let (_, ahead, _, _, _) = hyper_path(from, window, t + 0.25);
                     let p = self.player_mut();
                     p.pos = pos;
                     p.vel = dir * speed;
                     p.ang = Vec3::ZERO;
-                    p.rot = p.rot.slerp(Quat::from_rotation_arc(Vec3::X, dir), (dt * 4.0).min(1.0)).normalize();
+                    if t > HYPER_ARC_START {
+                        let want = hyper_attitude(dir, s, ahead - dir);
+                        p.rot = p.rot.slerp(want, (dt * 6.0).min(1.0)).normalize();
+                    }
                     p.thrust_level = if t > HYPER_ARC_START { 1.0 } else { 0.3 };
                     if done || p.pos.distance(window) < p.radius() * 0.5 + 20.0 {
                         p.hidden = true;
@@ -2866,24 +2870,42 @@ pub fn segment_sphere(a: Vec3, b: Vec3, c: Vec3, r: f32) -> Option<f32> {
 pub const HYPER_ARC_START: f32 = 1.4;
 pub const HYPER_ARC_TIME: f32 = 6.0;
 
-/// The ship's path into a hyperspace window: a wide arc from where it was to the window.
-/// Returns position, heading, speed, and whether it has arrived.
-pub fn hyper_path(from: Vec3, window: Vec3, t: f32) -> (Vec3, Vec3, f32, bool) {
+/// The ship's path into a hyperspace window: it sets off along its heading (no sudden
+/// turn), swings out in a wide, smooth curve and comes back round into the window.
+/// Returns position, heading, speed, how far through the run (0..1), and whether it has
+/// arrived.
+pub fn hyper_path(from: Vec3, window: Vec3, t: f32) -> (Vec3, Vec3, f32, f32, bool) {
     let d = window - from;
     let len = d.length().max(1.0);
     let fwd = d / len;
     let side = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
     let up = side.cross(fwd).normalize_or(Vec3::Y);
-    // Swings out to the side away from the camera, a little up, then in.
-    let c = from + d * 0.45 - side * len * 0.42 + up * len * 0.08;
+    // A cubic curve: leaving straight ahead, out to the side (away from the camera) and a
+    // little up, then curving back in.
+    let p1 = from + fwd * len * 0.3;
+    let p2 = window - fwd * len * 0.3 - side * len * 0.32 + up * len * 0.06;
     let s = ((t - HYPER_ARC_START) / HYPER_ARC_TIME).clamp(0.0, 1.0);
     // Eases in: a slow start, fastest at the end.
     let e = s * s * (1.6 - 0.6 * s);
     let de = (2.0 * s * 1.6 - 1.8 * s * s) / HYPER_ARC_TIME;
-    let pos = from * (1.0 - e) * (1.0 - e) + c * 2.0 * e * (1.0 - e) + window * e * e;
-    let tangent = (c - from) * 2.0 * (1.0 - e) + (window - c) * 2.0 * e;
+    let u = 1.0 - e;
+    let pos = from * u * u * u + p1 * 3.0 * u * u * e + p2 * 3.0 * u * e * e + window * e * e * e;
+    let tangent = (p1 - from) * 3.0 * u * u + (p2 - p1) * 6.0 * u * e + (window - p2) * 3.0 * e * e;
     let dir = tangent.normalize_or(fwd);
-    (pos, dir, tangent.length() * de, s >= 1.0)
+    (pos, dir, tangent.length() * de, s, s >= 1.0)
+}
+
+/// The ship's attitude on the run into the window: nose along the path, banked into the
+/// curve, with a full barrel roll through the middle of the run.
+pub fn hyper_attitude(dir: Vec3, s: f32, turn: Vec3) -> Quat {
+    let side = dir.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(dir).normalize_or(Vec3::Y);
+    let base = Quat::from_mat3(&Mat3::from_cols(dir, up, side));
+    // Bank: lean into the turn (the sideways part of how the heading is changing).
+    let bank = (turn.dot(side) * 2.5).clamp(-0.7, 0.7);
+    let r = ((s - 0.3) / 0.4).clamp(0.0, 1.0);
+    let roll = r * r * (3.0 - 2.0 * r) * std::f32::consts::TAU;
+    base * Quat::from_rotation_x(roll + bank)
 }
 
 pub struct SeededRng(u32);
@@ -3135,16 +3157,19 @@ mod tests {
     fn hyper_path_arcs_into_the_window() {
         let from = Vec3::new(100.0, 0.0, 0.0);
         let window = Vec3::new(2100.0, 0.0, 0.0);
-        let (start, _, _, _) = hyper_path(from, window, 0.0);
+        let (start, _, _, _, _) = hyper_path(from, window, 0.0);
         assert!(start.distance(from) < 1.0);
         // Halfway through the run it is well off the straight line.
-        let (mid, _, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME * 0.5);
-        assert!(!done && mid.z.abs() > 150.0, "arcs out: {mid:?}");
+        let (mid, _, _, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME * 0.5);
+        assert!(!done && mid.z.abs() > 100.0, "arcs out: {mid:?}");
+        // Sets off straight ahead.
+        let (_, first, _, _, _) = hyper_path(from, window, HYPER_ARC_START + 0.05);
+        assert!(first.x > 0.97, "no sudden turn: {first:?}");
         // Faster at the end than at the start.
-        let (_, _, early, _) = hyper_path(from, window, HYPER_ARC_START + 0.5);
-        let (_, _, late, _) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME - 0.5);
+        let (_, _, early, _, _) = hyper_path(from, window, HYPER_ARC_START + 0.5);
+        let (_, _, late, _, _) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME - 0.5);
         assert!(late > early * 3.0, "speeds up: {early} -> {late}");
-        let (end, dir, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME);
+        let (end, dir, _, _, done) = hyper_path(from, window, HYPER_ARC_START + HYPER_ARC_TIME);
         assert!(done && end.distance(window) < 1.0 && dir.x > 0.5);
     }
 

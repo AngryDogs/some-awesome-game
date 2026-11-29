@@ -94,9 +94,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let ang = atan2(q.y, q.x) / 6.2831853 + 0.5;
         // Filaments: thin bright lines in angle that wander as they extend outward.
         let wander = fbm(vec2<f32>(ang * 9.0, r * 2.5 - t * 0.35)) * 0.08;
-        let fine = noise_wrap(vec2<f32>((ang + wander) * 180.0, r * 3.0 - t * 1.2), 180.0);
+        let fine = noise_wrap(vec2<f32>((ang + wander) * 320.0, r * 3.5 - t * 1.2), 320.0);
         let coarse = noise_wrap(vec2<f32>((ang + wander * 1.6) * 48.0, r * 1.5 - t * 0.6), 48.0);
-        let filaments = pow(fine, 10.0) * 2.2 + pow(coarse, 6.0) * 1.2;
+        let filaments = pow(fine, 14.0) * 2.6 + pow(coarse, 7.0) * 1.2;
         let reach = 0.25 + open * 0.75;
         let fil_fade = exp(-r / (0.32 * reach)) * smoothstep(0.03, 0.12, r);
         // Wispy cloud around the core.
@@ -105,23 +105,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let core = exp(-r * r / (0.012 * (0.4 + open * 0.6)));
         let teal = vec3<f32>(0.32, 0.72, 0.85);
         let white = vec3<f32>(0.92, 0.97, 1.0);
-        // Lightning: jagged bolts crackling out from the core, each lasting a few frames
-        // before it jumps somewhere else.
+        // Lightning: many thin, jagged bolts crackling out from the core, some forking,
+        // each lasting a few frames before it jumps somewhere else.
         var bolts = 0.0;
-        let frame = floor(globals.time * 9.0);
-        for (var k = 0; k < 6; k++) {
+        let frame = floor(globals.time * 11.0);
+        for (var k = 0; k < 14; k++) {
             let kf = f32(k) + travel.mode.z * 7.0;
             let seed = vec2<f32>(kf * 3.17, frame + kf * 1.3);
             let a0 = hash(seed);
-            let reach_k = 0.35 + 0.6 * hash(seed + 5.0);
-            // Jagged: the bolt's angle wanders more the further out it goes.
-            let jag = (fbm(vec2<f32>(r * 9.0 + kf * 4.0, frame * 0.7)) - 0.5) * 0.16 + (noise(vec2<f32>(r * 40.0, kf + frame)) - 0.5) * 0.03;
+            let reach_k = 0.3 + 0.65 * hash(seed + 5.0);
+            // Jagged at two scales: the angle wanders more the further out it goes.
+            let jag = (fbm(vec2<f32>(r * 11.0 + kf * 4.0, frame * 0.7)) - 0.5) * 0.18 + (noise(vec2<f32>(r * 55.0, kf + frame)) - 0.5) * 0.035;
             let d = abs(fract(ang - a0 - jag * r + 0.5) - 0.5) * 6.2831853 * r;
-            let width = 0.006 + 0.01 * (1.0 - r);
-            let on = step(0.35, hash(seed + 11.0)) * (1.0 - smoothstep(reach_k * reach * 0.7, reach_k * reach, r)) * smoothstep(0.04, 0.1, r);
+            let width = 0.0018 + 0.0035 * (1.0 - r);
+            let on = step(0.3, hash(seed + 11.0)) * (1.0 - smoothstep(reach_k * reach * 0.7, reach_k * reach, r)) * smoothstep(0.03, 0.08, r);
             bolts += exp(-d * d / (width * width)) * on;
+            // A fork branching off part-way out.
+            let fork_at = 0.25 + 0.3 * hash(seed + 17.0);
+            let fa = a0 + jag * r + (hash(seed + 23.0) - 0.5) * 0.08 * (r - fork_at) / max(r, 0.01);
+            let fd = abs(fract(ang - fa + 0.5) - 0.5) * 6.2831853 * r;
+            let fork_on = on * step(fork_at, r) * step(0.5, hash(seed + 29.0)) * (1.0 - smoothstep(fork_at + 0.15, fork_at + 0.3, r));
+            bolts += exp(-fd * fd / (width * width * 0.6)) * fork_on * 0.8;
         }
-        c = teal * halo * 0.9 + white * filaments * fil_fade * 1.4 + white * core * 6.0 + vec3<f32>(0.85, 0.95, 1.0) * bolts * 4.0 + teal * bolts * 2.0;
+        // A slowly turning swirl of fine bright threads round the core, and sparkles.
+        let swirl = noise_wrap(vec2<f32>((ang + r * 0.6 - t * 0.05) * 240.0, r * 6.0), 240.0);
+        let threads = pow(swirl, 14.0) * exp(-r / (0.25 * reach)) * smoothstep(0.02, 0.08, r) * 1.6;
+        let sparkle = step(0.985, hash(floor(q * 180.0) + frame)) * exp(-r * 3.0) * 2.0;
+        c = teal * halo * 0.9 + white * filaments * fil_fade * 1.4 + white * core * 6.0 + vec3<f32>(0.85, 0.95, 1.0) * bolts * 5.0 + teal * bolts * 1.5 + white * threads + white * sparkle;
         c *= (1.0 - smoothstep(0.7, 1.0, r)) * smoothstep(0.0, 0.05, open);
     }
     // Additive: Bevy blends "add" as premultiplied alpha, so alpha must be 0.
