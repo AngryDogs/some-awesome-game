@@ -85,7 +85,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         let q = vec2<f32>(vertex.uv.x * 9.0, vertex.uv.y * 5.0 - t * 2.4);
         let lump = fbm(q) - 0.45;
         let churn = fbm(q * 2.3 + vec2<f32>(t * 0.7, 0.0)) - 0.5;
-        p = p + n * (lump * 0.5 + churn * 0.22) * (1.0 - vertex.uv.y * 0.4);
+        p = p + n * (lump * 0.38 + churn * 0.12) * (1.0 - vertex.uv.y * 0.4);
     }
     let world_from_local = get_world_from_local(vertex.instance_index);
     out.world_position = mesh_position_local_to_world(world_from_local, vec4<f32>(p, 1.0));

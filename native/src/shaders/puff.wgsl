@@ -25,7 +25,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let local = object_position(in.instance_index, world);
     let seed = fract(dot(world, vec3<f32>(0.013, 0.007, 0.011)));
     let churn = fbm3(local * 2.3 + seed * 17.0 + vec3<f32>(0.0, globals.time * 0.4, 0.0));
-    let body = smoothstep(0.05, 0.75, facing * (0.55 + churn * 0.9));
+    let body = smoothstep(0.0, 0.95, facing * (0.5 + churn * 0.9)) * 0.85;
     if (puff.mode.x > 0.5) {
         // Fire: hot core, softer coloured glow outside.
         let heart = pow(facing, 3.0);

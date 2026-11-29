@@ -49,6 +49,57 @@ function basisQuat(forward, up) {
   return [x, y, z, w];
 }
 
+// Drops triangles that repeat another triangle's corners exactly (any order). The
+// duplicates fight over the same pixels and flicker as the ship moves. A material that
+// had a front and a back copy of a face is made double-sided so the face stays visible
+// from both sides.
+function dedupTriangles() {
+  return (doc) => {
+    let removed = 0;
+    // Across the whole model, in world space (separate parts can overlap exactly too).
+    const seen = new Map();
+    for (const node of doc.getRoot().listNodes()) {
+      const mesh = node.getMesh();
+      if (!mesh) continue;
+      const m = node.getWorldMatrix();
+      for (const prim of mesh.listPrimitives()) {
+        const pos = prim.getAttribute('POSITION');
+        const old = prim.getIndices();
+        if (!old) continue;
+        const idx = old.getArray();
+        const v = [0, 0, 0];
+        const key = (i) => {
+          pos.getElement(i, v);
+          const w = [0, 1, 2].map(r => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r]);
+          return w.map(x => Math.round(x * 1e4)).join(',');
+        };
+        const keep = [];
+        let flipped = false;
+        for (let t = 0; t < idx.length; t += 3) {
+          const corners = [key(idx[t]), key(idx[t + 1]), key(idx[t + 2])];
+          const k = [...corners].sort().join('|');
+          if (seen.has(k)) {
+            removed++;
+            // Same corners, opposite winding: a back face.
+            const first = seen.get(k);
+            const rot = (a) => [a, [a[1], a[2], a[0]], [a[2], a[0], a[1]]].map(x => x.join('|'));
+            if (!rot(first).includes(corners.join('|'))) flipped = true;
+            continue;
+          }
+          seen.set(k, corners);
+          keep.push(idx[t], idx[t + 1], idx[t + 2]);
+        }
+        if (keep.length !== idx.length) {
+          const accessor = doc.createAccessor().setType('SCALAR').setArray(new Uint32Array(keep)).setBuffer(pos.getBuffer());
+          prim.setIndices(accessor);
+          if (flipped && prim.getMaterial()) prim.getMaterial().setDoubleSided(true);
+        }
+      }
+    }
+    if (removed) console.log(`  removed ${removed} duplicate triangles`);
+  };
+}
+
 function sloppySimplify(ratio) {
   return (doc) => {
     for (const mesh of doc.getRoot().listMeshes()) for (const prim of mesh.listPrimitives()) {
@@ -172,7 +223,7 @@ for (const [name, cfg] of Object.entries(models)) {
       prim.setAttribute('TANGENT', null);
     }
   }
-  const ops = [dedup(), weld()];
+  const ops = [dedup(), weld(), dedupTriangles()];
   if (cfg.triangles && before > cfg.triangles && cfg.sloppy) {
     // Meshes where every triangle has its own vertices (flat-shaded "triangle soup") can't
     // be simplified edge by edge; cluster vertices by position instead.
@@ -181,6 +232,7 @@ for (const [name, cfg] of Object.entries(models)) {
     ops.push(simplify({ simplifier: MeshoptSimplifier, ratio: cfg.triangles / before, error: cfg.error || 0.002 }));
   }
   if (cfg.rebuild_normals) ops.push(normals({ overwrite: true }));
+  ops.push(dedupTriangles());
   // Textures: colour maps at most `texture` pixels square, the other maps (normal,
   // metal/roughness, emissive, occlusion) at most `detail`; stored as JPEG unless a
   // material needs alpha. The game builds the mipmaps when it loads them.

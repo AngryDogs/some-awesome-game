@@ -363,7 +363,7 @@ pub fn build_system(
                     });
             }
             g.spawn((Mesh3d(meshes.add(crate::fx::disc_mesh(GATE_INNER, 48, 128))), MeshMaterial3d(horizon_mat.clone()), Transform::default(), Visibility::Hidden, Horizon(horizon_mat)));
-            let kawoosh_mesh = meshes.add(crate::fx::kawoosh_mesh(72, 40));
+            let kawoosh_mesh = meshes.add(crate::fx::kawoosh_mesh(144, 80));
             g.spawn((Mesh3d(kawoosh_mesh.clone()), MeshMaterial3d(kawoosh_mat.clone()), Transform::default(), Visibility::Hidden, Kawoosh(kawoosh_mat.clone(), 1.0)));
             // A churning inner column, turning the other way, pushed out a little further.
             g.spawn((Mesh3d(kawoosh_mesh), MeshMaterial3d(kawoosh_mat.clone()), Transform::default(), Visibility::Hidden, Kawoosh(kawoosh_mat, -0.62)));
@@ -862,9 +862,9 @@ pub fn update_gate_visuals(
             *vis = Visibility::Visible;
             t.translation = Vec3::ZERO;
             t.rotation = Quat::from_rotation_z(time.elapsed_secs() * 2.4 * turn);
-            t.scale = Vec3::new(GATE_INNER * width * size, GATE_INNER * width * size, (GATE_INNER * 3.4 * reach * long).max(0.5));
+            t.scale = Vec3::new(GATE_INNER * width * size, GATE_INNER * width * size, (GATE_INNER * 3.0 * reach * long).max(0.5));
             if let Some(m) = horizon_mats.get_mut(&k.0) {
-                m.params.mode = Vec4::new(1.0, 0.7, 1.0, 1.0);
+                m.params.mode = Vec4::new(1.0, 0.62, 1.0, 1.0);
             }
         } else {
             *vis = Visibility::Hidden;

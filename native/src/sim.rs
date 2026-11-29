@@ -1935,32 +1935,42 @@ impl Sim {
                 m.pos += m.vel * dt;
                 m.trail -= dt;
             }
-            if self.missiles[mi].trail <= 0.0 {
+            // Trail: puffs laid every few metres along the path flown this frame, so the
+            // trail is continuous however fast the missile goes.
+            {
                 let m = &self.missiles[mi];
                 let (p, v, d) = (m.pos, m.vel, m.dir);
-                self.missiles[mi].trail = 0.012;
-                let jitter = Vec3::new(rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5);
-                if kind == Kind::Drone {
-                    // Drones: a golden energy streak with a soft halo.
-                    self.particles.push(Particle { pos: p - d * 3.0, vel: v * 0.05, life: 0.5, size: 5.0, grow: -6.0, color: [1.0, 0.86, 0.47], glow: 4.0, drag: 0.0, debris: 0.0 });
-                    if rand::random::<f32>() < 0.4 {
-                        self.particles.push(Particle { pos: p - d * 5.0 + jitter * 3.0, vel: jitter * 10.0, life: 0.3, size: 11.0, grow: 6.0, color: [1.0, 0.7, 0.3], glow: 1.0, drag: 0.5, debris: 0.0 });
+                let step = if kind == Kind::Drone { 3.0 } else { 2.5 };
+                let travelled = (v.length() * dt).min(60.0);
+                let count = ((travelled / step).ceil() as usize).clamp(1, 12);
+                for k in 0..count {
+                    let back = travelled * (k as f32 + rand::random::<f32>()) / count as f32;
+                    let at = p - v.normalize_or(d) * back;
+                    let jitter = Vec3::new(rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5, rand::random::<f32>() - 0.5);
+                    if kind == Kind::Drone {
+                        // Drones: a golden energy streak with a soft halo.
+                        self.particles.push(Particle { pos: at - d * 3.0, vel: v * 0.04, life: 0.45, size: 5.5, grow: -8.0, color: [1.0, 0.86, 0.47], glow: 3.0, drag: 0.0, debris: 0.0 });
+                        if k == 0 && rand::random::<f32>() < 0.5 {
+                            self.particles.push(Particle { pos: at - d * 5.0 + jitter * 3.0, vel: jitter * 10.0, life: 0.3, size: 12.0, grow: 6.0, color: [1.0, 0.7, 0.3], glow: 1.0, drag: 0.5, debris: 0.0 });
+                        }
+                    } else {
+                        // Missiles: a white-hot flame at the motor and a long, swelling smoke trail.
+                        if k == 0 {
+                            self.particles.push(Particle { pos: at - d * 4.0, vel: v * 0.3 - d * 60.0, life: 0.1, size: 5.0, grow: 0.0, color: [1.0, 0.72, 0.38], glow: 5.0, drag: 0.0, debris: 0.0 });
+                        }
+                        let shade = 0.55 + rand::random::<f32>() * 0.15;
+                        self.particles.push(Particle {
+                            pos: at - d * 7.0 + jitter * 1.5,
+                            vel: v * 0.03 + jitter * 10.0,
+                            life: 1.6 + rand::random::<f32>() * 1.0,
+                            size: 6.0,
+                            grow: 10.0,
+                            color: [shade, shade * 0.97, shade * 0.94],
+                            glow: 0.0,
+                            drag: 1.4,
+                            debris: 0.0,
+                        });
                     }
-                } else {
-                    // Missiles: a white-hot flame at the motor and a long, swelling smoke trail.
-                    self.particles.push(Particle { pos: p - d * 4.0, vel: v * 0.3 - d * 60.0, life: 0.12, size: 4.5, grow: 0.0, color: [1.0, 0.72, 0.38], glow: 5.0, drag: 0.0, debris: 0.0 });
-                    let shade = 0.55 + rand::random::<f32>() * 0.15;
-                    self.particles.push(Particle {
-                        pos: p - d * 7.0 + jitter * 2.0,
-                        vel: v * 0.04 + jitter * 12.0,
-                        life: 1.8 + rand::random::<f32>() * 1.0,
-                        size: 3.5,
-                        grow: 11.0,
-                        color: [shade, shade * 0.97, shade * 0.94],
-                        glow: 0.0,
-                        drag: 1.4,
-                        debris: 0.0,
-                    });
                 }
             }
             // Contact or proximity fuse; the city shield stops missiles and drones from outside.
