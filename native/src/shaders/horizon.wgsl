@@ -166,17 +166,25 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let world = in.world_position.xyz;
     let geo = normalize(cross(dpdx(world), dpdy(world)));
     let v = normalize(view.world_position - world);
-    let n = select(geo, -geo, dot(geo, v) < 0.0);
+    // The lumps' real slope, softened with the smooth surface normal so it reads as water,
+    // not faceted ice.
+    let smooth_n = normalize(in.world_normal);
+    let g = select(geo, -geo, dot(geo, v) < 0.0);
+    let s = select(smooth_n, -smooth_n, dot(smooth_n, v) < 0.0);
+    let n = normalize(g * 0.4 + s * 0.6);
     let light = normalize(v * 0.6 + vec3<f32>(0.2, 0.75, 0.15));
     let lit = clamp(dot(n, light), 0.0, 1.0);
     let facing = max(dot(n, v), 0.0);
-    let fold = vec3<f32>(0.06, 0.2, 0.62);
-    let mid = vec3<f32>(0.32, 0.58, 1.0);
-    let top = vec3<f32>(0.7, 0.86, 1.0);
-    var c = mix(fold, mid, smoothstep(0.2, 0.6, billow * 0.6 + lit * 0.6));
-    c = mix(c, top, smoothstep(0.65, 0.95, lit * 0.7 + billow * 0.5));
-    c *= 0.45 + lit * 0.75;
-    c += vec3<f32>(0.25, 0.45, 1.0) * pow(1.0 - facing, 2.0) * 0.35;
+    let fold = vec3<f32>(0.02, 0.08, 0.42);
+    let mid = vec3<f32>(0.14, 0.42, 1.0);
+    let top = vec3<f32>(0.62, 0.84, 1.0);
+    var c = mix(fold, mid, smoothstep(0.15, 0.6, billow * 0.6 + lit * 0.6));
+    c = mix(c, top, smoothstep(0.7, 0.98, lit * 0.7 + billow * 0.5));
+    c *= 0.4 + lit * 0.8;
+    // Wet sheen: a bright rim where the surface turns away, and sharp glints.
+    c += vec3<f32>(0.35, 0.6, 1.0) * pow(1.0 - facing, 2.5) * 0.6;
+    let refl = reflect(-v, n);
+    c += vec3<f32>(0.85, 0.93, 1.0) * pow(max(dot(refl, light), 0.0), 40.0) * (0.5 + curls);
     // Brighter where it pours out of the gate.
     c += vec3<f32>(0.2, 0.4, 1.0) * (1.0 - z) * 0.2;
     return vec4<f32>(c * bright, 1.0);

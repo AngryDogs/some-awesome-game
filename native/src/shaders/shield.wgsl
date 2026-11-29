@@ -54,10 +54,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
             let ringing = cos(behind * 26.0) * 0.5 + 0.5;
             let rings = pow(ringing, 5.0) * exp(-max(behind, 0.0) * 4.0) * smoothstep(-0.02, 0.03, behind);
             // Brighter close in, weaker as they spread and as the hit ages.
-            let spread = exp(-ang * 0.8) * fade * fade;
+            let spread = exp(-ang * 1.6) * fade * fade;
             // A slight wobble so the rings aren't perfect circles.
             let wobble = 0.85 + 0.3 * mist;
-            wave += rings * spread * wobble * 2.4;
+            wave += rings * spread * wobble * 1.8;
         }
     }
     let flash = shield.state.x;
