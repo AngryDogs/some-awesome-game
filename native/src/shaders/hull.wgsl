@@ -111,32 +111,47 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
     let seam_w = size * 0.016;
 
     if (style == 0) {
-        // F-302: big airframe panels with fine lines, hatches here and there.
-        let seams = line(big.edge, seam_w, aa) * 0.8 + line(small.edge, seam_w * 0.7, aa) * 0.35 * step(0.6, big.id);
-        out.color *= mix(0.86, 1.1, big.id) * mix(0.95, 1.04, small.id);
-        let hatch = step(0.82, small.id) * line(abs(small.edge - size * 0.06), seam_w * 0.6, aa);
-        out.color = mix(out.color, out.color * 0.5, clamp(seams + hatch, 0.0, 1.0));
-        out.height = -seams - hatch * 0.6;
-        // Darker nose cone, dark metal engine section, a slightly darker underside.
+        // F-302: airframe panels in a few shades of light grey, a second grey on some,
+        // fine panel lines, access hatches and rivet rows, light on top and darker below.
+        let seams = line(big.edge, seam_w, aa) * 0.9 + line(small.edge, seam_w * 0.7, aa) * 0.5;
+        out.color *= mix(0.8, 1.12, big.id) * mix(0.93, 1.05, small.id);
+        let second = step(0.7, fract(small.id * 5.7));
+        out.color = mix(out.color, mix(hull.base.rgb, hull.accent.rgb, 0.35) * mix(0.9, 1.05, big.id), second * 0.8);
+        let hatch = step(0.8, small.id) * line(abs(small.edge - size * 0.06), seam_w * 0.6, aa);
+        let rivet_pitch = size * 0.12;
+        let along = fract(select(small.local.x, small.local.y, small.size.y > small.size.x) / rivet_pitch) - 0.5;
+        let rivets = line(length(vec2<f32>(along * rivet_pitch, small.edge - size * 0.03)), size * 0.008, aa) * keep(size * 0.03, aa);
+        out.color = mix(out.color, out.color * 0.45, clamp(seams + hatch, 0.0, 1.0));
+        out.color = mix(out.color, out.color * 0.75, rivets * 0.6);
+        out.height = -seams - hatch * 0.6 + rivets * 0.3;
+        // Dark nose cone, dark metal engine section, darker belly.
         let nose = smoothstep(0.38, 0.42, q.x);
         out.color = mix(out.color, hull.accent.rgb * 0.75, nose);
         let engine = (1.0 - smoothstep(-0.34, -0.3, q.x));
         out.color = mix(out.color, hull.accent.rgb * mix(0.55, 0.75, fbm3(q * 40.0)), engine);
-        out.rough = mix(out.rough, 0.35, engine);
-        out.color *= mix(1.0, 0.9, (1.0 - smoothstep(-0.1, 0.0, q.y)));
+        out.rough = mix(out.rough, 0.35, engine) + second * 0.1;
+        out.color *= mix(1.04, 0.82, 1.0 - smoothstep(-0.1, 0.02, q.y));
     } else if (style == 1) {
-        // Puddle Jumper: smooth panels, with dark grooves along the hull that step.
-        let seams = line(big.edge, seam_w * 0.8, aa) * 0.6;
-        out.color *= mix(0.85, 1.1, big.id);
+        // Puddle Jumper: big smooth panels of brushed metal with darker edges, crossed by
+        // deep grooves along the hull that step up and down.
+        let seams = line(big.edge, seam_w * 0.9, aa) * 0.75;
+        out.color *= mix(0.78, 1.12, big.id) * mix(0.94, 1.05, small.id);
+        // Brushed grain along the hull, and panels darkening towards their edges.
+        let grain = noise3(vec3<f32>(p2.x * 0.4, p2.y * 30.0, seed)) * keep(size * 0.02, aa);
+        out.color *= 0.94 + grain * 0.1;
+        out.color *= mix(0.82, 1.0, smoothstep(0.0, size * 0.35, big.edge));
         let band = size * 1.6;
         let lane = floor(p2.y / band);
         let step_at = floor(p2.x / (size * 5.0) + hash21(vec2<f32>(lane, seed)) * 3.0);
         let offset = (hash21(vec2<f32>(lane * 7.0 + step_at, seed)) - 0.5) * band * 0.5;
         let groove_d = abs(fract((p2.y + offset) / band) - 0.5) * band;
         let has = step(0.45, hash21(vec2<f32>(lane, seed + 2.0)));
-        let groove = line(groove_d, size * 0.06, aa) * has;
-        out.color = mix(out.color, hull.accent.rgb * 0.35, clamp(groove * 0.9 + seams, 0.0, 1.0));
-        out.height = -groove * 1.5 - seams;
+        let groove = line(groove_d, size * 0.07, aa) * has;
+        let groove_rim = line(abs(groove_d - size * 0.1), size * 0.012, aa) * has;
+        out.color = mix(out.color, hull.accent.rgb * 0.3, clamp(groove * 0.95 + seams, 0.0, 1.0));
+        out.color = mix(out.color, out.color * 1.25, groove_rim * 0.6);
+        out.height = -groove * 2.0 - seams + groove_rim * 0.4;
+        out.rough = clamp(out.rough + (big.id - 0.5) * 0.25 + groove * 0.3, 0.2, 1.0);
         // Lighter rim around the front window frame.
         out.color = mix(out.color, out.color * 1.18, smoothstep(0.42, 0.47, q.x));
     } else if (style == 2 || style == 3) {
@@ -170,17 +185,21 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
         out.rough = clamp(out.rough + (small.id - 0.5) * 0.2 + rust * 0.25, 0.2, 1.0);
         // Windows: rows of small lit rectangles on the sides (fade to an even glow far off).
         if (hull.lights.a > 0.0) {
-            let row_h = size * 0.55;
+            // Rows of windows along the sides: long lit strips broken into panes, like the
+            // window bands on the Tau'ri battleships.
+            let row_h = size * 0.6;
             let row = floor(p2.y / row_h);
             let fy = fract(p2.y / row_h);
             let lit_row = step(hash21(vec2<f32>(row, seed + 3.0)), hull.lights.a);
-            let ww = size * 0.3;
+            let ww = size * 0.22;
             let wi = floor(p2.x / ww);
             let fx = fract(p2.x / ww);
-            let on = step(0.35, hash21(vec2<f32>(wi, row + seed)));
-            let window = lit_row * on * step(0.25, fx) * step(fx, 0.75) * step(0.4, fy) * step(fy, 0.62);
-            let near = keep(size * 0.06, aa);
-            let average = lit_row * 0.65 * 0.5 * 0.22;
+            // Strips: runs of lit panes with gaps between runs.
+            let run = floor(wi / 7.0);
+            let on = step(0.3, hash21(vec2<f32>(run, row + seed))) * step(0.12, hash21(vec2<f32>(wi, row + seed * 2.0)));
+            let window = lit_row * on * step(0.12, fx) * step(fx, 0.88) * step(0.42, fy) * step(fy, 0.6);
+            let near = keep(size * 0.05, aa);
+            let average = lit_row * 0.7 * 0.76 * 0.18;
             let w = mix(average, window, near) * side * (1.0 - busy * 0.7);
             out.glow = hull.lights.rgb * w * mix(6.0, 2.5, aurora);
         }

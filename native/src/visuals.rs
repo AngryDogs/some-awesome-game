@@ -216,7 +216,10 @@ pub fn setup_scene(
         Projection::Perspective(PerspectiveProjection { fov: 70f32.to_radians(), near: 1.0, far: 400_000.0, ..default() }),
         Tonemapping::TonyMcMapface,
         Bloom { intensity: 0.22, ..Bloom::NATURAL },
-        Msaa::Sample4,
+        // Temporal anti-aliasing: smooths the sparkle of fine texture and normal-map detail
+        // on the ships as they move (multisampling only smooths edges).
+        Msaa::Off,
+        bevy::core_pipeline::experimental::taa::TemporalAntiAliasing::default(),
         Transform::from_xyz(0.0, 100.0, 300.0).looking_at(Vec3::ZERO, Vec3::Y),
         MainCamera,
     ));

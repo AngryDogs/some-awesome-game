@@ -30,6 +30,8 @@ fn add_mipmaps(mut events: EventReader<AssetEvent<Image>>, mut images: ResMut<As
         }
         if let Some(image) = images.get_mut(id) {
             build_mips(image);
+            let d = &image.texture_descriptor;
+            debug!("mipmaps: {}x{} -> {} levels", d.size.width, d.size.height, d.mip_level_count);
         }
     }
 }

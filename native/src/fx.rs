@@ -34,7 +34,9 @@ pub fn plugin(app: &mut App) {
         MaterialPlugin::<RockMaterial>::default(),
         MaterialPlugin::<ShieldMaterial>::default(),
         MaterialPlugin::<TravelMaterial>::default(),
-        MaterialPlugin::<HorizonMaterial>::default(),
+        // Its vertex shader moves the surface, so it stays out of the depth prepass (which
+        // would draw the flat disc and hide the bowl behind it).
+        MaterialPlugin::<HorizonMaterial> { prepass_enabled: false, ..default() },
         MaterialPlugin::<PlumeMaterial>::default(),
         MaterialPlugin::<PuffMaterial>::default(),
     ))

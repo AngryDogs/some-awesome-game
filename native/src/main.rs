@@ -133,6 +133,7 @@ fn main() {
         )
         ;
     // The game's own shaders (hull plating, rock, shields, hyperspace).
+    app.add_plugins(bevy::core_pipeline::experimental::taa::TemporalAntiAliasPlugin);
     fx::plugin(&mut app);
     mips::plugin(&mut app);
     // Fonts must exist before the first OnEnter(Menu), which runs ahead of Startup.

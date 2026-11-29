@@ -67,25 +67,47 @@ fn finish(parts: [Mesh; 3]) -> ProcShip {
     ProcShip { hull: a.transformed_by(t), accent: b.transformed_by(t), glow: c.transformed_by(t), size: (size * s).to_array() }
 }
 
-/// The Asgard ship, after the Beliskner-class look (reference: ska-ara's "Asgard
-/// Bilskirnir" on Sketchfab, CC BY 4.0, used only as a guide for proportions): a flat,
-/// gabled head plate at the bow; a long tapering neck with three round domes; a broad
-/// crescent wing sweeping round the stern, its tips forming blades; two tall rounded
-/// pillars joined by a curved wall at the back; masts with blue light stacks; blue light
-/// strips. Dark grey plating with lighter pillars.
+/// The Asgard Beliskner-class ship, after stills of Thor's ships: a long, dark,
+/// slab-sided spine ending in an arrowhead bow; two tall slabs standing across the
+/// stern, reaching far above and below the spine, with blue lights at their ends; a curved
+/// crescent wing sweeping round under the stern; blue light strips along the hull; small
+/// domes and fittings on the spine. Dark gunmetal, painted by the hull shader.
 fn asgard() -> ProcShip {
     use crate::meshes::{prism, MeshBuilder};
     let mut hull = MeshBuilder::default();
-    let mut light = MeshBuilder::default();
+    let mut dark = MeshBuilder::default();
     let mut glow = MeshBuilder::default();
     let w = [1.0; 4];
-    let circle = |cx: f32, cz: f32, r: f32, n: usize| -> Vec<[f32; 2]> {
-        (0..n).map(|i| {
-            let a = i as f32 / n as f32 * std::f32::consts::TAU;
-            [cx + a.cos() * r, cz + a.sin() * r]
-        }).collect()
-    };
-    // Arc band around (cx, 0) between radii, centred on the stern direction (-X), +-span.
+
+    // The spine: a long, flat-sided box, a little deeper in the middle.
+    block(&mut hull, &[(-0.46, 0.04, 0.03, 0.0, 0.0), (-0.1, 0.048, 0.036, 0.0, 0.0), (0.22, 0.042, 0.03, 0.0, 0.0), (0.3, 0.05, 0.032, 0.0, 0.0)], 0.35, w);
+    // Arrowhead bow: flares out, then comes to a point, with a raised crest.
+    block(&mut hull, &[(0.3, 0.05, 0.032, 0.0, 0.0), (0.36, 0.085, 0.03, 0.0, 0.0), (0.42, 0.078, 0.026, 0.0, 0.0), (0.5, 0.006, 0.008, 0.0, 0.0)], 0.3, w);
+    block(&mut dark, &[(0.31, 0.012, 0.01, 0.034, 0.0), (0.36, 0.03, 0.018, 0.034, 0.0), (0.46, 0.004, 0.004, 0.02, 0.0)], 0.4, w);
+    // Fittings along the spine: boxes, domes, a keel.
+    for k in 0..12u32 {
+        let x = -0.4 + k as f32 * 0.06 + rnd(k, 41) * 0.02;
+        let z = (rnd(k, 42) - 0.5) * 0.05;
+        let h = 0.004 + rnd(k, 43) * 0.008;
+        cube(if k % 3 == 0 { &mut dark } else { &mut hull }, Vec3::new(x, 0.036 + h, z), Vec3::new(0.01 + rnd(k, 44) * 0.015, h, 0.008 + rnd(k, 45) * 0.01), 0.35, w);
+    }
+    for x in [0.16, 0.04, -0.06] {
+        block(&mut hull, &[(x - 0.025, 0.002, 0.002, 0.038, 0.0), (x - 0.015, 0.02, 0.014, 0.042, 0.0), (x + 0.015, 0.02, 0.014, 0.042, 0.0), (x + 0.025, 0.002, 0.002, 0.038, 0.0)], 0.6, w);
+    }
+    block(&mut dark, &[(-0.4, 0.02, 0.01, -0.038, 0.0), (0.25, 0.02, 0.01, -0.038, 0.0)], 0.4, w);
+    // Two tall slabs across the stern, above and below the spine.
+    for (x, half_height) in [(-0.2f32, 0.2f32), (-0.36, 0.23)] {
+        cube(&mut hull, Vec3::new(x, 0.0, 0.0), Vec3::new(0.034, half_height, 0.07), 0.3, w);
+        // Panelled faces and a darker spine down each.
+        cube(&mut dark, Vec3::new(x, 0.0, 0.0), Vec3::new(0.038, half_height * 0.9, 0.02), 0.3, w);
+        // Blue lights at the tips and a strip down the trailing edge.
+        for y in [half_height - 0.012, -half_height + 0.012] {
+            cube(&mut glow, Vec3::new(x, y, 0.0), Vec3::new(0.036, 0.004, 0.072), 0.2, w);
+        }
+        cube(&mut glow, Vec3::new(x - 0.0355, 0.0, 0.05), Vec3::new(0.0015, half_height * 0.7, 0.004), 0.0, w);
+        cube(&mut glow, Vec3::new(x - 0.0355, 0.0, -0.05), Vec3::new(0.0015, half_height * 0.7, 0.004), 0.0, w);
+    }
+    // The crescent wing round under the stern.
     let arc = |cx: f32, r0: f32, r1: f32, span: f32, n: usize| -> Vec<[f32; 2]> {
         let mut pts = Vec::new();
         for i in 0..=n {
@@ -98,60 +120,16 @@ fn asgard() -> ProcShip {
         }
         pts
     };
+    prism(&mut hull, &arc(-0.1, 0.25, 0.33, 58f32.to_radians(), 40), -0.05, -0.034, 0.004, w);
+    prism(&mut dark, &arc(-0.1, 0.27, 0.31, 54f32.to_radians(), 36), -0.034, -0.03, 0.002, w);
+    prism(&mut glow, &arc(-0.1, 0.248, 0.256, 50f32.to_radians(), 32), -0.046, -0.038, 0.001, w);
+    // Blue light strips along the spine and a glow at the stern.
+    for z in [0.0485f32, -0.0485] {
+        cube(&mut glow, Vec3::new(0.02, 0.0, z * 1.0), Vec3::new(0.2, 0.003, 0.0015), 0.0, w);
+    }
+    cube(&mut glow, Vec3::new(-0.462, 0.0, 0.0), Vec3::new(0.002, 0.02, 0.03), 0.2, w);
 
-    // Head: a flat plate with a gabled front.
-    prism(&mut hull, &[[0.494, 0.0], [0.39, 0.26], [0.333, 0.26], [0.333, -0.26], [0.39, -0.26]], -0.022, 0.026, 0.008, w);
-    prism(&mut hull, &[[0.47, 0.0], [0.385, 0.2], [0.35, 0.2], [0.35, -0.2], [0.385, -0.2]], 0.026, 0.036, 0.004, w);
-    // Neck, wider at the head, with three raised round domes.
-    prism(&mut hull, &[[0.34, 0.14], [-0.26, 0.09], [-0.26, -0.09], [0.34, -0.14]], -0.018, 0.02, 0.006, w);
-    for x in [0.216, 0.026, -0.164] {
-        prism(&mut hull, &circle(x, 0.0, 0.085, 28), 0.02, 0.032, 0.004, w);
-        prism(&mut hull, &circle(x, 0.0, 0.055, 24), 0.032, 0.046, 0.004, w);
-        prism(&mut light, &circle(x, 0.0, 0.022, 16), 0.046, 0.054, 0.002, w);
-    }
-    // The crescent wing round the stern, with blade-like tips.
-    prism(&mut hull, &arc(0.09, 0.4, 0.59, 61f32.to_radians(), 40), -0.016, 0.016, 0.006, w);
-    for side in [1.0f32, -1.0] {
-        let tip_a = std::f32::consts::PI - side * 61f32.to_radians();
-        let (c, s) = (tip_a.cos(), tip_a.sin());
-        let o = [0.09 + c * 0.59, s * 0.59];
-        let i = [0.09 + c * 0.4, s * 0.4];
-        let tip = [0.09 + c * 0.47 + 0.11, s * 0.47 + side * 0.13];
-        let pts = if side > 0.0 { vec![o, tip, i] } else { vec![i, tip, o] };
-        prism(&mut hull, &pts, -0.012, 0.012, 0.004, w);
-        // Small domes near the tips, masts with light stacks.
-        let d = [0.09 + c * 0.5 - 0.02, s * 0.5];
-        prism(&mut hull, &circle(d[0], d[1], 0.03, 16), 0.016, 0.04, 0.006, w);
-        let m = [-0.12, 0.34 * side];
-        prism(&mut hull, &circle(m[0], m[1], 0.009, 8), 0.016, 0.17, 0.002, w);
-        for k in 0..3 {
-            let y = 0.13 + k as f32 * 0.016;
-            prism(&mut glow, &circle(m[0], m[1], 0.016, 10), y, y + 0.008, 0.002, w);
-        }
-    }
-    // Two tall rounded pillars at the stern, joined by a curved wall.
-    for side in [1.0f32, -1.0] {
-        let z = 0.18 * side;
-        let mut pillar = vec![];
-        for k in 0..=10 {
-            let a = k as f32 / 10.0 * std::f32::consts::PI;
-            pillar.push([-0.25 + 0.14 * a.cos(), z + side * 0.028 * a.sin()]);
-        }
-        for k in 0..=10 {
-            let a = std::f32::consts::PI + k as f32 / 10.0 * std::f32::consts::PI;
-            pillar.push([-0.25 + 0.14 * a.cos(), z + side * 0.028 * a.sin()]);
-        }
-        if side < 0.0 {
-            pillar.reverse();
-        }
-        prism(&mut light, &pillar, -0.27, 0.27, 0.01, w);
-    }
-    prism(&mut light, &arc(-0.25, 0.15, 0.19, 75f32.to_radians(), 24), -0.06, 0.17, 0.008, w);
-    // Blue light strips: along the crescent's inner edge and under the neck.
-    prism(&mut glow, &arc(0.09, 0.4, 0.412, 40f32.to_radians(), 24), 0.012, 0.02, 0.002, w);
-    prism(&mut glow, &[[0.3, 0.02], [-0.24, 0.02], [-0.24, -0.02], [0.3, -0.02]], -0.026, -0.018, 0.002, w);
-
-    finish([hull.build(), light.build(), glow.build()])
+    finish([hull.build(), dark.build(), glow.build()])
 }
 
 /// Chamfered block lofted along X through cross-sections (x, half width, half height,
