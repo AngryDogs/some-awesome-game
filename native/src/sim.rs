@@ -769,7 +769,11 @@ impl Sim {
                 // A clump: nudge it next to the last rock.
                 if let Some(last) = out.last() {
                     let last: &Rock = last;
-                    pos = last.pos + Vec3::new(rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5) * 260.0;
+                    let near_last = last.pos + Vec3::new(rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5) * 260.0;
+                    // Only if it stays inside the belt.
+                    if near.iter().any(|b| b.depth(near_last) > 0.0) {
+                        pos = near_last;
+                    }
                 }
             }
             if safe.iter().any(|(s, r)| s.distance(pos) < *r) {
