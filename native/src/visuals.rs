@@ -314,7 +314,7 @@ pub fn setup_scene(
 
     // Tunnel: an open tube around the camera in transit, drawn by the travel shader
     // (hyperspace streaks or the wormhole).
-    let tube = travel_mats.add(crate::fx::TravelMaterial { params: crate::fx::TravelParams { mode: Vec4::new(0.0, 1.0, 1.0, 1.0) } });
+    let tube = travel_mats.add(crate::fx::TravelMaterial { params: crate::fx::TravelParams { mode: Vec4::new(0.0, 1.0, 1.0, 1.0), extra: Vec4::ONE } });
     commands
         .spawn((Transform::default(), Visibility::Hidden, Tunnel))
         .with_children(|t| {
@@ -327,7 +327,7 @@ pub fn setup_scene(
         for layer in 0..3u8 {
             // Each layer runs its own pattern (a different time rate).
             let rate = [1.0, 1.31, 0.77][layer as usize];
-            let m = travel_mats.add(crate::fx::TravelMaterial { params: crate::fx::TravelParams { mode: Vec4::new(crate::fx::TRAVEL_WINDOW, 1.0, rate, 0.0) } });
+            let m = travel_mats.add(crate::fx::TravelMaterial { params: crate::fx::TravelParams { mode: Vec4::new(crate::fx::TRAVEL_WINDOW, 1.0, rate, 0.0), extra: Vec4::new(if layer == 0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0) } });
             commands.spawn((Mesh3d(disc.clone()), MeshMaterial3d(m.clone()), Transform::default(), Visibility::Hidden, HyperWindow(exit, m, layer)));
         }
     }

@@ -16,6 +16,12 @@ pub struct Perf {
     pub sim_ms: f32,
     pub frames: Vec<(f32, f32, f32)>, // (frame dt ms, main-thread update ms, sim ms)
     pub peak_counts: [usize; 6],
+    /// Wall-clock time of the last frame (Bevy's own frame time is clamped to 250 ms).
+    pub wall_ms: f32,
+    last_start: Option<Instant>,
+    /// Hyperspace scene: wall-clock frame times by stage (run to the window, transit,
+    /// arrival).
+    pub stages: [Vec<f32>; 4],
 }
 
 #[derive(Default)]
@@ -28,7 +34,12 @@ pub struct Bench {
 }
 
 pub fn frame_start(mut perf: ResMut<Perf>) {
-    perf.frame_start = Some(Instant::now());
+    let now = Instant::now();
+    if let Some(last) = perf.last_start {
+        perf.wall_ms = (now - last).as_secs_f32() * 1000.0;
+    }
+    perf.last_start = Some(now);
+    perf.frame_start = Some(now);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -43,6 +54,7 @@ pub fn run(
     mut exit: EventWriter<AppExit>,
     entities: Query<Entity>,
     window: Query<&Window>,
+    mut profile: ResMut<crate::profile::Profile>,
 ) {
     if !bench.checked {
         bench.checked = true;
@@ -50,14 +62,61 @@ pub fn run(
         return;
     }
     let Some(seconds) = bench.seconds else { return };
+    // SAG_BENCH_SCENE=hyper: a hyperspace jump (out and in) instead of the battle.
+    let hyper = std::env::var("SAG_BENCH_SCENE").is_ok_and(|s| s == "hyper");
     let dt = time.delta_secs();
     bench.clock += dt;
     let center = window.iter().next().map(|w| Vec2::new(w.width() / 2.0, w.height() / 2.0)).unwrap_or(Vec2::new(800.0, 450.0));
     match bench.stage {
         0 if bench.clock > 1.0 => {
+            if hyper {
+                // A ship with a hyperdrive.
+                if !profile.owned_hulls.iter().any(|h| h == "asgard") {
+                    profile.owned_hulls.push("asgard".into());
+                }
+                profile.hull = "asgard".into();
+            }
             pending.0.push(Action::Launch);
             bench.stage = 1;
             bench.clock = 0.0;
+        }
+        1 if hyper && bench.clock <= 3.0 => {
+            if bench.clock > 1.5 {
+                let ms = perf.wall_ms;
+                perf.stages[3].push(ms);
+            }
+        }
+        1 if hyper && bench.clock > 3.0 => {
+            let target = if sim.system == "earth" { "abydos" } else { "earth" };
+            sim.start_hyperjump(target, &mut sounds);
+            bench.stage = 10;
+            bench.clock = 0.0;
+        }
+        10 => {
+            // Record each frame's wall time by stage until a few seconds after arrival.
+            let ms = perf.wall_ms;
+            let stage = match &sim.transition {
+                Some(Transition::Hyper { phase: 0, .. }) => Some(0),
+                Some(Transition::Hyper { .. }) => Some(1),
+                None if sim.exit_window.is_some() => Some(2),
+                _ => None,
+            };
+            match stage {
+                Some(k) => perf.stages[k].push(ms),
+                None if bench.clock > 2.0 => {
+                    let pct = |mut v: Vec<f32>, q: f32| {
+                        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                        v.get(((v.len() as f32 - 1.0) * q) as usize).copied().unwrap_or(0.0)
+                    };
+                    for (name, v) in ["to window", "transit", "arrival", "flight"].iter().zip(perf.stages.iter()) {
+                        let mean = v.iter().sum::<f32>() / v.len().max(1) as f32;
+                        println!("BENCH hyper {:10} frames {:4}  mean {:7.1} ms  p95 {:7.1}  max {:7.1}", name, v.len(), mean, pct(v.clone(), 0.95), pct(v.clone(), 1.0));
+                    }
+                    exit.write(AppExit::Success);
+                    bench.stage = 3;
+                }
+                None => {}
+            }
         }
         1 if bench.clock > 3.0 => {
             // Off to a belt, away from Atlantis, then a big fight.

@@ -277,6 +277,9 @@ pub const TRAVEL_WINDOW: f32 = 2.0;
 pub struct TravelParams {
     /// x: mode, y: intensity, z: speed, w: how open (window)
     pub mode: Vec4,
+    /// x: 1 for full detail (the front layer of a hyperspace window: lightning and fine
+    /// veins), 0 for the cheaper glow-and-smoke layers behind it.
+    pub extra: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
