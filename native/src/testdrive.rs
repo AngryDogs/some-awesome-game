@@ -72,7 +72,7 @@ pub fn drive(
     };
     let center = window.iter().next().map(|w| Vec2::new(w.width() / 2.0, w.height() / 2.0)).unwrap_or(Vec2::new(800.0, 450.0));
     // (time to wait before this step, action)
-    let wait = [3.0, 1.0, 5.0, 1.0, 1.6, 4.0, 5.0, 2.0, 2.0, 1.0, 1.5, 3.0, 3.0, 3.0, 1.0, 2.0, 1.0, 3.0, 5.0, 4.0, 1.0, 4.0, 1.0, 4.0, 1.0, 2.0, 4.5, 6.0, 2.0];
+    let wait = [3.0, 1.0, 5.0, 1.0, 1.6, 4.0, 5.0, 2.0, 2.0, 1.0, 1.5, 3.0, 3.0, 3.0, 1.0, 2.0, 1.0, 3.0, 5.0, 4.0, 1.0, 4.0, 1.0, 4.0, 1.0, 2.0, 2.5, 6.0, 2.0];
     // The ship's dialer with an address keyed in: shoot it, then dial.
     if script.dialer_frames > 0 {
         script.dialer_frames -= 1;
@@ -92,6 +92,16 @@ pub fn drive(
     if script.step == 8 && !script.kawoosh_shot && sim.gate.state == GateState::Kawoosh && sim.gate.kawoosh > 0.2 {
         script.kawoosh_shot = true;
         shot(&mut commands, "04b-kawoosh");
+    }
+    // The run into the hyperspace window, frame by frame.
+    if (25..=27).contains(&script.step) && std::env::var("SAG_HYPER_FRAMES").is_ok() {
+        if let Some(Transition::Hyper { phase: 0, t, .. }) = &sim.transition {
+            let name = format!("hyper-{:05.2}", t);
+            shot(&mut commands, &name);
+            // Hold the script until the run is over.
+            script.clock = 0.0;
+            return;
+        }
     }
     if script.step >= wait.len() || script.clock < wait[script.step] {
         return;

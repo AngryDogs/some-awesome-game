@@ -131,6 +131,7 @@ Stargate, or by hyperdrive on the bigger ships.
 | M | Hyperdrive star map |
 | B | Dock at Atlantis |
 | Esc / F1 / F11 | Pause / controls / fullscreen |
+| F3 | Frame-rate readout (FPS, average and worst frame time) |
 
 How combat works:
 
@@ -158,6 +159,7 @@ How combat works:
 | `src/meshes.rs` | Procedural models: hulls, asteroids, Atlantis, the gate and the DHD, and planet textures |
 | `src/data.rs` | Hulls, modules, materials and systems. These are exported from the web game by `tools/export-game-data.mjs`. |
 | `src/testdrive.rs` | A scripted self-test. Run with `SAG_TEST=<folder>` and the game plays itself, saves screenshots to that folder, then quits. With `SAG_PORTRAITS=<folder>` it flies each hull in turn (or those listed in `SAG_HULLS`, comma-separated) and photographs it from five sides. |
+| `src/bench.rs` | A performance benchmark. Run with `SAG_BENCH=<seconds>` and the game starts a large battle (about 28 enemy ships, missiles, drones, explosions) near an asteroid belt, measures it, prints frame times, main-thread and simulation CPU time per frame and object counts, then quits. For per-system timings, build with `--features trace`: the game then writes a Chrome trace (`trace-*.json`) that opens in https://ui.perfetto.dev. |
 
 ## 3D models
 

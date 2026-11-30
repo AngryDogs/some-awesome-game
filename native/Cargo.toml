@@ -12,6 +12,9 @@ required-features = ["dev-tools"]
 
 [features]
 dev-tools = []
+# Per-system timing for profiling: build with --features trace; the game then writes a
+# Chrome trace (trace-*.json) that opens in https://ui.perfetto.dev.
+trace = ["bevy/trace_chrome"]
 
 [dependencies]
 # Bevy renders with wgpu: Metal on macOS, Vulkan on Linux.

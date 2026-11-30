@@ -2,6 +2,7 @@
 //! Native build: Rust + Bevy, rendered on the GPU through wgpu (Metal on macOS,
 //! Vulkan on Linux). Every asset is embedded in the executable.
 
+mod bench;
 mod data;
 mod fx;
 mod hud;
@@ -132,6 +133,10 @@ fn main() {
                 testdrive::portraits,
             ),
         )
+        .init_resource::<bench::Perf>()
+        .add_systems(First, bench::frame_start)
+        .add_systems(Last, bench::run)
+        .add_systems(Update, bench::fps_overlay)
         ;
     // The game's own shaders (hull plating, rock, shields, hyperspace).
     app.add_plugins(bevy::core_pipeline::experimental::taa::TemporalAntiAliasPlugin);
@@ -344,16 +349,18 @@ fn dial_sequence(time: Res<Time>, mut dial: ResMut<DialSequence>, mut sim: ResMu
     sim.dial(&target);
 }
 
-fn step_sim(time: Res<Time>, mut sim: ResMut<Sim>, mut profile: ResMut<Profile>, mut sounds: ResMut<Sounds>, overlay: Res<Overlay>) {
+fn step_sim(time: Res<Time>, mut sim: ResMut<Sim>, mut profile: ResMut<Profile>, mut sounds: ResMut<Sounds>, overlay: Res<Overlay>, mut perf: ResMut<bench::Perf>) {
     if overlay.paused() {
         return;
     }
+    let started = std::time::Instant::now();
     let dt = time.delta_secs().min(1.0 / 20.0);
     let steps = (dt / (1.0 / 90.0)).ceil().max(1.0) as usize;
     let h = dt / steps as f32;
     for _ in 0..steps {
         sim.step(h, &mut profile, &mut sounds);
     }
+    perf.sim_ms = started.elapsed().as_secs_f32() * 1000.0;
 }
 
 fn flight_audio(sim: Res<Sim>, mut loops: ResMut<Loops>, overlay: Res<Overlay>, cam: Query<&GlobalTransform, With<visuals::MainCamera>>) {

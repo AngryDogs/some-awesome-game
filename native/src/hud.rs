@@ -8,6 +8,17 @@ use crate::visuals::MainCamera;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
+/// Writes a component field only when the value changes, so unchanged HUD text and
+/// layout aren't flagged as modified (which makes Bevy lay the text out again every frame).
+macro_rules! set {
+    ($place:expr, $value:expr) => {{
+        let v = $value;
+        if $place != v {
+            $place = v;
+        }
+    }};
+}
+
 const RADAR_SIZE: f32 = 190.0;
 const RADAR_DOTS: usize = 90;
 const BRACKETS: usize = 16;
@@ -236,50 +247,50 @@ pub fn update_hud(
     let hull_frac = (p.hp / p.stats.max_hull).clamp(0.0, 1.0);
     let shield_frac = if p.stats.max_shield > 0.0 { (p.shield / p.stats.max_shield).clamp(0.0, 1.0) } else { 0.0 };
     for mut n in &mut nodes.p0() {
-        n.width = Val::Percent(hull_frac * 100.0);
+        set!(n.width, Val::Percent(hull_frac * 100.0));
     }
     for mut n in &mut nodes.p1() {
-        n.width = Val::Percent(shield_frac * 100.0);
+        set!(n.width, Val::Percent(shield_frac * 100.0));
     }
     let mut texts = all_texts.p0();
     for mut t in &mut texts.p0() {
-        t.0 = format!("HULL  {:.0} / {:.0}", p.hp, p.stats.max_hull);
+        set!(t.0, format!("HULL  {:.0} / {:.0}", p.hp, p.stats.max_hull));
     }
     for mut t in &mut texts.p1() {
-        t.0 = if p.stats.max_shield <= 0.0 {
+        set!(t.0, if p.stats.max_shield <= 0.0 {
             "SHIELD  none fitted".into()
         } else {
             format!("SHIELD  {:.0} / {:.0}{}", p.shield, p.stats.max_shield, if p.shields_enabled { "" } else { "  (lowered)" })
-        };
+        });
     }
     let sys = data().system(&sim.system);
     for mut t in &mut texts.p2() {
-        t.0 = format!(
+        set!(t.0, format!(
             "{}  ({})\nSpeed {:.0}   throttle {:.0}%\nCargo {} / {}   value {:.0} cr\nCredits {:.0}",
             sys.name, sys.galaxy, p.vel.length(), sim.throttle * 100.0, profile.cargo_used(), p.stats.cargo, profile.cargo_value(), profile.credits
-        );
+        ));
     }
     for mut t in &mut texts.p3() {
         let targeting = if p.stats.guidance.is_some() { p.target_mode.label() } else { "manual" };
-        t.0 = format!(
+        set!(t.0, format!(
             "Stabilizer {}  |  Shields {}  |  Targets: {}{}",
             if p.stabilizer { "ON" } else { "OFF" },
             if p.stats.max_shield <= 0.0 { "-" } else if p.shields_enabled { "UP" } else { "DOWN" },
             targeting,
             if sim.tractor_count > 0 { format!("  |  Tractor x{}", sim.tractor_count) } else { String::new() }
-        );
+        ));
     }
     for (mut t, mut c) in &mut texts.p4() {
         if sim.banner_timer > 0.0 {
-            t.0 = sim.banner.clone();
-            c.0 = Color::srgba(1.0, 0.9, 0.65, sim.banner_timer.min(1.0));
+            set!(t.0, sim.banner.clone());
+            set!(c.0, Color::srgba(1.0, 0.9, 0.65, sim.banner_timer.min(1.0)));
         } else {
             t.0.clear();
         }
     }
     for mut t in &mut texts.p5() {
         let g = &sim.gate;
-        t.0 = if !p.alive || sim.transition.is_some() {
+        set!(t.0, if !p.alive || sim.transition.is_some() {
             String::new()
         } else if sim.can_dock {
             if p.vel.length() > MAX_DOCK_SPEED { "Slow down to dock".into() } else { "Press B to dock at Atlantis".into() }
@@ -292,28 +303,28 @@ pub fn update_hud(
             format!("Wormhole to {} established: fly through the gate", name)
         } else {
             String::new()
-        };
+        });
     }
     for mut t in &mut texts.p6() {
-        t.0 = match &sim.transition {
+        set!(t.0, match &sim.transition {
             Some(Transition::Gate { .. }) => "Wormhole travel".into(),
             Some(Transition::Hyper { phase: 1, t, duration, target, .. }) => {
                 format!("Hyperspace to {}\nETA {:.0} s", data().system(target).name, (duration - t).max(0.0))
             }
             _ if !p.alive => "SHIP DESTROYED".into(),
             _ => String::new(),
-        };
+        });
     }
 
     // Crosshair follows the mouse.
     for mut n in &mut nodes.p2() {
         match mouse.0 {
             Some(m) if p.alive && sim.transition.is_none() => {
-                n.display = Display::Flex;
-                n.left = Val::Px(m.x - 13.0);
-                n.top = Val::Px(m.y - 13.0);
+                set!(n.display, Display::Flex);
+                set!(n.left, Val::Px(m.x - 13.0));
+                set!(n.top, Val::Px(m.y - 13.0));
             }
-            _ => n.display = Display::None,
+            _ => set!(n.display, Display::None),
         }
     }
 
@@ -364,16 +375,16 @@ pub fn update_hud(
         let scaled = flat / range * (RADAR_SIZE / 2.0 - 6.0);
         let (_, node, bg) = &mut slots[used];
         used += 1;
-        node.display = Display::Flex;
+        set!(node.display, Display::Flex);
         let sz = size * if local.y > 150.0 { 1.3 } else if local.y < -150.0 { 0.75 } else { 1.0 };
-        node.width = Val::Px(sz);
+        set!(node.width, Val::Px(sz));
         node.height = Val::Px(sz);
-        node.left = Val::Px(RADAR_SIZE / 2.0 + scaled.x - sz / 2.0);
-        node.top = Val::Px(RADAR_SIZE / 2.0 + scaled.y - sz / 2.0);
-        bg.0 = color;
+        set!(node.left, Val::Px(RADAR_SIZE / 2.0 + scaled.x - sz / 2.0));
+        set!(node.top, Val::Px(RADAR_SIZE / 2.0 + scaled.y - sz / 2.0));
+        set!(bg.0, color);
     }
     for (_, node, _) in slots.iter_mut().skip(used) {
-        node.display = Display::None;
+        set!(node.display, Display::None);
     }
 
     // Brackets around hostile ships (orange for the missile lock).
@@ -415,24 +426,24 @@ pub fn update_hud(
         for (b, mut node, mut border) in &mut brackets {
             match shown.get(b.0) {
                 Some((c, size, _, health, locked)) => {
-                    node.display = Display::Flex;
-                    node.left = Val::Px(c.x - size / 2.0);
-                    node.top = Val::Px(c.y - size / 2.0);
-                    node.width = Val::Px(*size);
+                    set!(node.display, Display::Flex);
+                    set!(node.left, Val::Px(c.x - size / 2.0));
+                    set!(node.top, Val::Px(c.y - size / 2.0));
+                    set!(node.width, Val::Px(*size));
                     node.height = Val::Px(*size);
-                    border.0 = if *locked { Color::srgb(1.0, 0.65, 0.15) } else if *health < 0.0 { Color::srgb(0.5, 0.9, 1.0) } else { Color::srgba(1.0, 0.3, 0.25, 0.85) };
+                    set!(border.0, if *locked { Color::srgb(1.0, 0.65, 0.15) } else if *health < 0.0 { Color::srgb(0.5, 0.9, 1.0) } else { Color::srgba(1.0, 0.3, 0.25, 0.85) });
                     healths[b.0] = *health;
                 }
-                None => node.display = Display::None,
+                None => set!(node.display, Display::None),
             }
         }
     }
     for (b, mut n) in &mut nodes.p7() {
         let h = healths[b.0];
-        n.width = Val::Percent(h.max(0.0) * 100.0);
+        set!(n.width, Val::Percent(h.max(0.0) * 100.0));
     }
     for (l, mut t) in &mut texts.p7() {
-        t.0 = shown.get(l.0).map(|s| s.2.clone()).unwrap_or_default();
+        set!(t.0, shown.get(l.0).map(|s| s.2.clone()).unwrap_or_default());
     }
 
     // Floating pickup / bounty text.
@@ -441,13 +452,13 @@ pub fn update_hud(
     for (fl, mut t, mut color, mut node) in &mut all_texts.p2() {
         match list.get(fl.0) {
             Some((c, f)) => {
-                node.display = Display::Flex;
-                node.left = Val::Px(c.x - 30.0);
-                node.top = Val::Px(c.y - 10.0);
-                t.0 = f.text.clone();
-                color.0 = Color::srgba(f.color[0], f.color[1], f.color[2], (f.life / 0.5).min(1.0));
+                set!(node.display, Display::Flex);
+                set!(node.left, Val::Px(c.x - 30.0));
+                set!(node.top, Val::Px(c.y - 10.0));
+                set!(t.0, f.text.clone());
+                set!(color.0, Color::srgba(f.color[0], f.color[1], f.color[2], (f.life / 0.5).min(1.0)));
             }
-            None => node.display = Display::None,
+            None => set!(node.display, Display::None),
         }
     }
 
@@ -457,22 +468,22 @@ pub fn update_hud(
     for (w, mut node, mut border) in &mut boxes {
         match weapons.get(w.0) {
             Some(ws) => {
-                node.display = Display::Flex;
-                border.0 = if ws.off { Color::srgba(0.4, 0.4, 0.4, 0.5) } else { Color::srgba(ws.color[0], ws.color[1], ws.color[2], 0.8) };
+                set!(node.display, Display::Flex);
+                set!(border.0, if ws.off { Color::srgba(0.4, 0.4, 0.4, 0.5) } else { Color::srgba(ws.color[0], ws.color[1], ws.color[2], 0.8) });
             }
-            None => node.display = Display::None,
+            None => set!(node.display, Display::None),
         }
     }
     for (w, mut node, mut bg) in &mut nodes.p6() {
         if let Some(ws) = weapons.get(w.0) {
-            node.width = Val::Percent(ws.ready * 100.0);
-            bg.0 = if ws.off { Color::srgb(0.35, 0.35, 0.35) } else { Color::srgb(ws.color[0], ws.color[1], ws.color[2]) };
+            set!(node.width, Val::Percent(ws.ready * 100.0));
+            set!(bg.0, if ws.off { Color::srgb(0.35, 0.35, 0.35) } else { Color::srgb(ws.color[0], ws.color[1], ws.color[2]) });
         }
     }
     for (w, mut t, mut c) in &mut all_texts.p1() {
         if let Some(ws) = weapons.get(w.0) {
-            t.0 = format!("{} {}{}\n{}", w.0 + 1, ws.name, if ws.count > 1 { format!(" x{}", ws.count) } else { String::new() }, ws.state);
-            c.0 = if ws.off { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE };
+            set!(t.0, format!("{} {}{}\n{}", w.0 + 1, ws.name, if ws.count > 1 { format!(" x{}", ws.count) } else { String::new() }, ws.state));
+            set!(c.0, if ws.off { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE });
         }
     }
 }

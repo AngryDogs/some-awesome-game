@@ -8,12 +8,19 @@
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(PostUpdate, add_mipmaps);
 }
 
-fn add_mipmaps(mut events: EventReader<AssetEvent<Image>>, mut images: ResMut<Assets<Image>>) {
+/// Mip chains being built on worker threads: the image, its size when the work started,
+/// and the finished data (all levels) with the level count.
+type MipTask = (AssetId<Image>, (u32, u32), Task<(Vec<u8>, u32)>);
+
+/// New images get their mip chain built on the async compute threads (the big 4K hull
+/// textures take a while), then swapped in, so loading a model never stalls the game.
+fn add_mipmaps(mut events: EventReader<AssetEvent<Image>>, mut images: ResMut<Assets<Image>>, mut tasks: Local<Vec<MipTask>>) {
     let ids: Vec<AssetId<Image>> = events
         .read()
         .filter_map(|e| match e {
@@ -21,19 +28,32 @@ fn add_mipmaps(mut events: EventReader<AssetEvent<Image>>, mut images: ResMut<As
             _ => None,
         })
         .collect();
+    let pool = AsyncComputeTaskPool::get();
     for id in ids {
         // Look before taking the image mutably, so images that need nothing don't fire a
         // "modified" event and get uploaded again.
         let Some(image) = images.get(id) else { continue };
-        if !needs_mips(image) {
+        if !needs_mips(image) || tasks.iter().any(|t| t.0 == id) {
             continue;
         }
-        if let Some(image) = images.get_mut(id) {
-            build_mips(image);
-            let d = &image.texture_descriptor;
-            debug!("mipmaps: {}x{} -> {} levels", d.size.width, d.size.height, d.mip_level_count);
-        }
+        let d = &image.texture_descriptor;
+        let size = (d.size.width, d.size.height);
+        let srgb = d.format == TextureFormat::Rgba8UnormSrgb;
+        let data = image.data.clone().unwrap_or_default();
+        tasks.push((id, size, pool.spawn(async move { mip_chain(data, size.0 as usize, size.1 as usize, srgb) })));
     }
+    tasks.retain_mut(|(id, size, task)| {
+        let Some((data, levels)) = block_on(future::poll_once(task)) else { return true };
+        if let Some(image) = images.get_mut(*id) {
+            let d = &image.texture_descriptor;
+            // Only if the image is still the one the work started from.
+            if d.mip_level_count == 1 && (d.size.width, d.size.height) == *size {
+                apply(image, data, levels);
+                debug!("mipmaps: {}x{} -> {} levels", size.0, size.1, levels);
+            }
+        }
+        false
+    });
 }
 
 fn needs_mips(image: &Image) -> bool {
@@ -46,10 +66,18 @@ fn needs_mips(image: &Image) -> bool {
         && image.data.as_ref().is_some_and(|data| data.len() == (d.size.width * d.size.height * 4) as usize)
 }
 
+#[cfg(test)]
 fn build_mips(image: &mut Image) {
     let srgb = image.texture_descriptor.format == TextureFormat::Rgba8UnormSrgb;
-    let (mut w, mut h) = (image.texture_descriptor.size.width as usize, image.texture_descriptor.size.height as usize);
+    let (w, h) = (image.texture_descriptor.size.width as usize, image.texture_descriptor.size.height as usize);
     let Some(data) = image.data.take() else { return };
+    let (out, levels) = mip_chain(data, w, h, srgb);
+    apply(image, out, levels);
+}
+
+/// All mip levels of an RGBA8 image, the full-size one first, and how many there are.
+fn mip_chain(data: Vec<u8>, w: usize, h: usize, srgb: bool) -> (Vec<u8>, u32) {
+    let (mut w, mut h) = (w, h);
     let to_lin: Vec<f32> = (0..256).map(|v| if srgb { srgb_to_linear(v as f32 / 255.0) } else { v as f32 / 255.0 }).collect();
     let to_srgb: Vec<u8> = (0..4096)
         .map(|i| {
@@ -110,6 +138,10 @@ fn build_mips(image: &mut Image) {
         h = nh;
         levels += 1;
     }
+    (out, levels)
+}
+
+fn apply(image: &mut Image, out: Vec<u8>, levels: u32) {
     image.data = Some(out);
     image.texture_descriptor.mip_level_count = levels;
     // Keep the texture's wrap mode; filter trilinearly and anisotropically.

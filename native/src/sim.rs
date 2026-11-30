@@ -2732,7 +2732,7 @@ impl Sim {
         let duration = (distance / (90.0 * speed)).clamp(5.0, 45.0);
         // The window opens well ahead, so the ship is seen flying into it.
         // Opens far ahead, as on screen.
-        let window = p.pos + p.forward() * (p.radius() * 10.0 + 2600.0);
+        let window = p.pos + p.forward() * (p.radius() * 14.0 + 7000.0);
         let from = p.pos;
         self.transition = Some(Transition::Hyper { t: 0.0, phase: 0, target: target.to_string(), duration, distance, window, from });
         sounds.play("hyper_window", 1.0, 1.0);
@@ -2772,7 +2772,8 @@ impl Sim {
                     // Nose onto the window without rolling.
                     let turn = Quat::from_rotation_arc(p.forward(), dir);
                     p.rot = Quat::IDENTITY.slerp(turn, (dt * 3.0).min(1.0)).mul_quat(p.rot).normalize();
-                    p.thrust_level = if t > HYPER_ARC_START { 1.0 } else { 0.3 };
+                    // Engines at full burn once the surge starts.
+                    p.thrust_level = (0.3 + speed / 600.0).min(1.0);
                     if done || p.pos.distance(window) < p.radius() * 0.5 + 20.0 {
                         // Through: the ship is gone, the window collapses into a ring of
                         // smoke for a moment, then hyperspace.
@@ -2877,28 +2878,35 @@ pub fn segment_sphere(a: Vec3, b: Vec3, c: Vec3, r: f32) -> Option<f32> {
 }
 
 /// Small deterministic generator for sector contents (same field every visit).
-/// The run into a hyperspace window: the ship picks up to a steady cruise over the first
-/// moments and flies straight in, arriving after HYPER_ARC_TIME seconds.
+/// The run into a hyperspace window: while the window opens the ship drifts toward it,
+/// then the engines open up and it accelerates harder and harder, as if racing toward
+/// light speed, covering most of the way in the last second and hitting the window at
+/// tens of times its normal top speed. It arrives after HYPER_ARC_TIME seconds.
 pub const HYPER_ARC_START: f32 = 0.0;
-pub const HYPER_ARC_TIME: f32 = 8.0;
+pub const HYPER_ARC_TIME: f32 = 3.0;
 /// How long the window lingers as a ring of smoke after the ship has gone through.
 pub const HYPER_RING_TIME: f32 = 1.1;
-/// Seconds to pick up to cruising speed.
-const HYPER_RAMP: f32 = 1.6;
+/// Drift speed while the window opens.
+const HYPER_DRIFT: f32 = 80.0;
+/// How steeply the speed climbs (per second): the speed multiplies by e^k every second.
+const HYPER_SURGE: f32 = 4.0;
 
-/// The ship's path into a hyperspace window: straight at it, a smooth pick-up then a
-/// steady speed (no sudden rush). Returns position, heading, speed, how far through the
-/// run (0..1), and whether it has arrived.
+/// The ship's path into a hyperspace window: straight at it, drifting, then an
+/// exponential surge. Returns position, heading, speed, how far through the run (0..1),
+/// and whether it has arrived.
 pub fn hyper_path(from: Vec3, window: Vec3, t: f32) -> (Vec3, Vec3, f32, f32, bool) {
     let d = window - from;
     let len = d.length().max(1.0);
     let fwd = d / len;
-    // Distance flown: accelerating evenly to `v` over the ramp, then steady; `v` is set so
-    // it arrives at HYPER_ARC_TIME.
-    let v = len / (HYPER_ARC_TIME - HYPER_RAMP * 0.5);
     let t = t.max(0.0);
-    let (dist, speed) = if t < HYPER_RAMP { (v * t * t / (2.0 * HYPER_RAMP), v * t / HYPER_RAMP) } else { (v * (t - HYPER_RAMP * 0.5), v) };
-    let dist = dist.min(len);
+    let k = HYPER_SURGE;
+    let total = HYPER_ARC_TIME;
+    let drift = HYPER_DRIFT.min(len * 0.3 / total);
+    // distance = drift * t + a * (e^(k t) - 1 - k t): starts at the drift speed with no
+    // jerk, then grows exponentially; `a` is set so it arrives at HYPER_ARC_TIME.
+    let a = (len - drift * total) / ((k * total).exp() - 1.0 - k * total);
+    let dist = (drift * t + a * ((k * t).exp() - 1.0 - k * t)).min(len);
+    let speed = drift + a * k * ((k * t).exp() - 1.0);
     (from + fwd * dist, fwd, speed, dist / len, dist >= len - 0.5)
 }
 
@@ -3148,18 +3156,22 @@ mod tests {
     }
 
     #[test]
-    fn hyper_run_is_straight_and_steady() {
+    fn hyper_run_surges_toward_the_window() {
         let from = Vec3::new(100.0, 0.0, 0.0);
-        let window = Vec3::new(3100.0, 0.0, 0.0);
+        let window = Vec3::new(7600.0, 0.0, 0.0);
         let (start, _, v0, _, _) = hyper_path(from, window, 0.0);
-        assert!(start.distance(from) < 1.0 && v0 < 1.0);
-        // Straight at the window, steady once up to speed.
-        let (mid, dir, v1, _, done) = hyper_path(from, window, HYPER_ARC_TIME * 0.5);
-        let (_, _, v2, _, _) = hyper_path(from, window, HYPER_ARC_TIME * 0.9);
+        assert!(start.distance(from) < 1.0 && v0 <= HYPER_DRIFT + 1.0);
+        // Straight at the window, and the speed keeps climbing.
+        let (mid, dir, v1, f1, done) = hyper_path(from, window, HYPER_ARC_TIME * 0.5);
+        let (_, _, v2, _, _) = hyper_path(from, window, HYPER_ARC_TIME * 0.8);
+        let (_, _, v3, f3, _) = hyper_path(from, window, HYPER_ARC_TIME - 1.0);
         assert!(!done && mid.y.abs() < 1e-3 && mid.z.abs() < 1e-3 && dir.x > 0.999);
-        assert!((v1 - v2).abs() < 1.0, "steady: {v1} {v2}");
-        let (end, _, _, _, done) = hyper_path(from, window, HYPER_ARC_TIME + 0.01);
+        assert!(v2 > v1 * 2.0, "accelerating: {v1} {v2}");
+        // Most of the way is covered in the last second, at many times normal top speed.
+        assert!(f1 < 0.1 && f3 < 0.3, "{f1} {f3}");
+        let (end, _, vend, _, done) = hyper_path(from, window, HYPER_ARC_TIME);
         assert!(done && end.distance(window) < 1.0);
+        assert!(vend > MAX_SPEED * 50.0 && vend > v3 * 5.0, "{vend}");
     }
 
     #[test]

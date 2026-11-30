@@ -102,8 +102,13 @@ pub struct Art {
     /// Ore pickups: rock nuggets with crystals (mesh pairs), and each ore's crystal material.
     ore_nuggets: Vec<(Handle<Mesh>, Handle<Mesh>)>,
     ore_mats: HashMap<String, Handle<StandardMaterial>>,
-    puff_cache: HashMap<(u8, u8, u8, u8, u8), Handle<crate::fx::PuffMaterial>>,
-    spark_cache: HashMap<(u8, u8, u8, u8), Handle<StandardMaterial>>,
+    /// Particle puffs: one material for all smoke, one for all fire; each puff's colour and
+    /// strength travel in its MeshTag, so they draw in large batches.
+    puff_smoke: Handle<crate::fx::PuffMaterial>,
+    puff_fire: Handle<crate::fx::PuffMaterial>,
+    /// Coarser spheres for particles (puffs) and for sparks and tracers.
+    puff_mesh: Handle<Mesh>,
+    small_sphere: Handle<Mesh>,
     /// Tracer materials: the player's rounds, the enemy's, plasma bolts.
     tracer_mats: [Handle<StandardMaterial>; 3],
     missile_mesh: Handle<Mesh>,
@@ -150,6 +155,7 @@ pub fn setup_art(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut rock_materials: ResMut<Assets<crate::fx::RockMaterial>>,
+    mut puff_mats: ResMut<Assets<crate::fx::PuffMaterial>>,
 ) {
     let rocks = (0..meshes::ROCK_VARIANTS).map(|i| meshes.add(meshes::rock_mesh(i))).collect();
     // Asteroid surfaces: plain rock, and for each ore a rock tinted by it with veins of it.
@@ -205,8 +211,10 @@ pub fn setup_art(
             (meshes.add(rock), meshes.add(crystals))
         }).collect(),
         ore_mats,
-        puff_cache: HashMap::new(),
-        spark_cache: HashMap::new(),
+        puff_smoke: puff_mats.add(crate::fx::PuffMaterial { params: crate::fx::PuffParams { color: Vec4::ONE, mode: Vec4::ZERO } }),
+        puff_fire: puff_mats.add(crate::fx::PuffMaterial { params: crate::fx::PuffParams { color: Vec4::ONE, mode: Vec4::new(1.0, 0.0, 0.0, 0.0) } }),
+        puff_mesh: meshes.add(Sphere::new(1.0).mesh().ico(2).expect("sphere")),
+        small_sphere: meshes.add(Sphere::new(1.0).mesh().ico(1).expect("sphere")),
         tracer_mats: [mats.add(glow_material([1.0, 0.82, 0.45], 14.0)), mats.add(glow_material([1.0, 0.42, 0.3], 14.0)), mats.add(glow_material([1.0, 0.62, 0.25], 16.0))],
         missile_mesh,
         missile_mat: mats.add(StandardMaterial { base_color: Color::srgb(0.75, 0.75, 0.78), metallic: 0.8, perceptual_roughness: 0.3, ..default() }),
@@ -226,7 +234,6 @@ pub fn setup_scene(
     mut mats: ResMut<Assets<StandardMaterial>>,
     art: Res<Art>,
     mut travel_mats: ResMut<Assets<crate::fx::TravelMaterial>>,
-    mut puff_mats: ResMut<Assets<crate::fx::PuffMaterial>>,
 ) {
     commands.spawn((
         Camera3d::default(),
@@ -292,15 +299,14 @@ pub fn setup_scene(
         commands.spawn((PointLight { intensity: 0.0, range: 100.0, shadows_enabled: false, ..default() }, Transform::default(), FlashLight(i)));
     }
     // Particles: soft puffs (smoke, dust, fire, sparks), and tumbling rock chunks.
-    let blank = puff_mats.add(crate::fx::PuffMaterial { params: crate::fx::PuffParams { color: Vec4::ZERO, mode: Vec4::ZERO } });
     for i in 0..PARTICLE_POOL {
-        commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(blank.clone()), Transform::default(), Visibility::Hidden, ParticleVis(i)));
+        commands.spawn((Mesh3d(art.puff_mesh.clone()), MeshMaterial3d(art.puff_smoke.clone()), bevy::render::mesh::MeshTag(0), Transform::default(), Visibility::Hidden, ParticleVis(i)));
     }
     for i in 0..TRACER_POOL {
-        commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(art.tracer_mats[0].clone()), Transform::default(), Visibility::Hidden, TracerVis(i)));
+        commands.spawn((Mesh3d(art.small_sphere.clone()), MeshMaterial3d(art.tracer_mats[0].clone()), Transform::default(), Visibility::Hidden, TracerVis(i)));
     }
     for i in 0..SPARK_POOL {
-        commands.spawn((Mesh3d(art.sphere.clone()), MeshMaterial3d(art.debris_mat.clone()), Transform::default(), Visibility::Hidden, SparkVis(i)));
+        commands.spawn((Mesh3d(art.small_sphere.clone()), MeshMaterial3d(art.debris_mat.clone()), Transform::default(), Visibility::Hidden, SparkVis(i)));
     }
     for i in 0..CHUNK_POOL {
         commands.spawn((Mesh3d(art.rock_chunks[i % art.rock_chunks.len()].clone()), MeshMaterial3d(art.debris_mat.clone()), Transform::default(), Visibility::Hidden, ChunkVis(i)));
@@ -452,9 +458,9 @@ pub fn spin(time: Res<Time>, mut q: Query<(&Spinner, &mut Transform)>) {
 }
 
 
-/// How a rock's cut-up mesh was last built (number of cuts and their total depth).
+/// How a rock's cut-up mesh was last built (number of cuts, their total depth, when).
 #[derive(Component, Default)]
-pub struct RockCuts(usize, f32);
+pub struct RockCuts(usize, f32, f32);
 
 pub fn sync_rocks(
     mut commands: Commands,
@@ -475,7 +481,8 @@ pub fn sync_rocks(
                 seen.insert(v.0);
                 // Chunks cut out: rebuild its own mesh when the cuts change.
                 let depth: f32 = r.cuts.iter().map(|c| c.w).sum();
-                if r.cuts.len() != built.0 || (depth - built.1).abs() > 0.004 {
+                // At most every 0.12 s per rock: under a minigun the cuts change every frame.
+                if (r.cuts.len() != built.0 || (depth - built.1).abs() > 0.004) && sim.time - built.2 > 0.12 {
                     let base = art.rocks[r.variant % art.rocks.len()].clone();
                     if let Some(cut) = meshes.get(&base).map(|m| crate::meshes::cut_rock(m, &r.cuts)) {
                         // Replace this rock's own mesh (never the shared one).
@@ -484,7 +491,7 @@ pub fn sync_rocks(
                         }
                         mesh.0 = meshes.add(cut);
                     }
-                    *built = RockCuts(r.cuts.len(), depth);
+                    *built = RockCuts(r.cuts.len(), depth, sim.time);
                 }
             }
             None => {
@@ -668,15 +675,22 @@ pub fn update_ship_fx(
     mut plumes: Query<(&Plume, &mut Transform)>,
     mut plume_mats: ResMut<Assets<crate::fx::PlumeMaterial>>,
 ) {
+    // Materials are only written when something changed: a write re-uploads the material
+    // and rebuilds its bind group on the render thread.
+    let hits_of = |list: &[(Vec3, f32)]| {
+        let mut out = [Vec4::new(0.0, 0.0, 1.0, 1.0); crate::fx::SHIELD_HITS];
+        for (slot, (dir, age)) in out.iter_mut().zip(list) {
+            *slot = dir.extend(*age);
+        }
+        out
+    };
     for cs in &city {
-        if let Some(m) = mats.get_mut(&cs.0) {
-            let p = &mut m.params;
-            p.state.x = (sim.city_flash / SHIELD_FLASH_TIME).max(0.0) * 0.06;
-            for (k, slot) in p.hits.iter_mut().enumerate() {
-                *slot = match sim.city_hits.get(k) {
-                    Some((dir, age)) => dir.extend(*age),
-                    None => Vec4::new(0.0, 0.0, 1.0, 1.0),
-                };
+        let flash = (sim.city_flash / SHIELD_FLASH_TIME).max(0.0) * 0.06;
+        let hits = hits_of(&sim.city_hits);
+        if mats.get(&cs.0).is_some_and(|m| m.params.state.x != flash || m.params.hits != hits) {
+            if let Some(m) = mats.get_mut(&cs.0) {
+                m.params.state.x = flash;
+                m.params.hits = hits;
             }
         }
     }
@@ -685,17 +699,17 @@ pub fn update_ship_fx(
         let Some(&i) = index.get(&sv.0) else { continue };
         let s = &sim.ships[i];
         let flash = (s.shield_flash / SHIELD_FLASH_TIME).max(0.0);
-        if let Some(m) = mats.get_mut(&sv.1) {
-            let p = &mut m.params;
-            p.color.w = s.shield_level;
-            // The whole shell lights up briefly on every impact, fading as it weakens.
-            let strength = if s.stats.max_shield > 0.0 { (s.shield / s.stats.max_shield).clamp(0.0, 1.0) } else { 0.0 };
-            p.state.x = flash * 0.5 * s.shield_level.max(0.2) * (0.5 + strength * 0.5);
-            for (k, slot) in p.hits.iter_mut().enumerate() {
-                *slot = match s.shield_hits.get(k) {
-                    Some((dir, age)) => dir.extend(*age),
-                    None => Vec4::new(0.0, 0.0, 1.0, 1.0),
-                };
+        // The whole shell lights up briefly on every impact, fading as it weakens.
+        let strength = if s.stats.max_shield > 0.0 { (s.shield / s.stats.max_shield).clamp(0.0, 1.0) } else { 0.0 };
+        let level = s.shield_level;
+        let state_x = flash * 0.5 * s.shield_level.max(0.2) * (0.5 + strength * 0.5);
+        let hits = hits_of(&s.shield_hits);
+        let changed = mats.get(&sv.1).is_some_and(|m| m.params.color.w != level || m.params.state.x != state_x || m.params.hits != hits);
+        if changed {
+            if let Some(m) = mats.get_mut(&sv.1) {
+                m.params.color.w = level;
+                m.params.state.x = state_x;
+                m.params.hits = hits;
             }
         }
     }
@@ -707,17 +721,23 @@ pub fn update_ship_fx(
         let length = pl.radius * (2.0 + thrust * 9.0);
         let width = pl.radius * (0.75 + thrust * 0.2);
         t.scale = Vec3::new(length, width, width);
-        if let Some(m) = plume_mats.get_mut(&pl.mat) {
-            m.params.state.x = thrust;
+        // Thrust in small steps, so a steady engine doesn't rewrite its material each frame.
+        let thrust = (thrust * 40.0).round() / 40.0;
+        if plume_mats.get(&pl.mat).is_some_and(|m| m.params.state.x != thrust) {
+            if let Some(m) = plume_mats.get_mut(&pl.mat) {
+                m.params.state.x = thrust;
+            }
         }
     }
 }
 
 pub fn sync_particles(
     sim: Res<Sim>,
-    mut art: ResMut<Art>,
-    mut puff_mats: ResMut<Assets<crate::fx::PuffMaterial>>,
-    mut puffs: Query<(&ParticleVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<crate::fx::PuffMaterial>), (Without<ChunkVis>, Without<SparkVis>)>,
+    art: Res<Art>,
+    // Spark materials by colour and brightness, made as needed. Kept here rather than in
+    // Art so this system doesn't lock Art and the other sync systems can run alongside it.
+    mut spark_cache: Local<HashMap<(u8, u8, u8, u8), Handle<StandardMaterial>>>,
+    mut puffs: Query<(&ParticleVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<crate::fx::PuffMaterial>, &mut bevy::render::mesh::MeshTag), (Without<ChunkVis>, Without<SparkVis>)>,
     mut chunks: Query<(&ChunkVis, &mut Transform, &mut Visibility), (Without<ParticleVis>, Without<SparkVis>)>,
     mut sparks: Query<(&SparkVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), (Without<ParticleVis>, Without<ChunkVis>)>,
     mut mats: ResMut<Assets<StandardMaterial>>,
@@ -741,7 +761,7 @@ pub fn sync_particles(
             }
             continue;
         };
-        *vis = Visibility::Visible;
+        vis.set_if_neq(Visibility::Visible);
         let fade = (p.life / 0.3).min(1.0);
         let size = (p.size * 0.5 * fade).max(0.05);
         t.translation = p.pos;
@@ -754,8 +774,7 @@ pub fn sync_particles(
             t.scale = Vec3::splat(size);
         }
         let key = ((p.color[0] * 15.0) as u8, (p.color[1] * 15.0) as u8, (p.color[2] * 15.0) as u8, p.glow.round().min(8.0) as u8);
-        let handle = art
-            .spark_cache
+        let handle = spark_cache
             .entry(key)
             .or_insert_with(|| mats.add(glow_material([key.0 as f32 / 15.0, key.1 as f32 / 15.0, key.2 as f32 / 15.0], key.3 as f32 * 1.2)))
             .clone();
@@ -763,28 +782,29 @@ pub fn sync_particles(
             mat.0 = handle;
         }
     }
-    for (cv, mut t, mut vis) in &mut chunks {
+    // Chunks and puffs are updated on all worker threads.
+    chunks.par_iter_mut().for_each(|(cv, mut t, mut vis)| {
         let Some(p) = hard.get(cv.0) else {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
-            continue;
+            return;
         };
-        *vis = Visibility::Visible;
+        vis.set_if_neq(Visibility::Visible);
         // A tumbling chunk of rock, lit like the asteroids.
         let age = p.life * p.debris;
         t.translation = p.pos;
         t.rotation = Quat::from_euler(EulerRot::XYZ, age, age * 0.7 + cv.0 as f32, age * 0.4);
         t.scale = Vec3::splat(p.size * (p.life / 0.5).min(1.0));
-    }
-    for (pv, mut t, mut vis, mut mat) in &mut puffs {
+    });
+    puffs.par_iter_mut().for_each(|(pv, mut t, mut vis, mut mat, mut tag_c)| {
         let Some(p) = soft.get(pv.0) else {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
-            continue;
+            return;
         };
-        *vis = Visibility::Visible;
+        vis.set_if_neq(Visibility::Visible);
         let fade = (p.life / 0.4).min(1.0);
         let glowing = p.glow > 0.0;
         // Fire shrinks as it dies; smoke stays its size and thins out.
@@ -799,36 +819,31 @@ pub fn sync_particles(
             t.rotation = Quat::IDENTITY;
             t.scale = Vec3::splat(size);
         }
-        let level = (fade * 7.0).round() as u8;
-        let key = ((p.color[0] * 15.0) as u8, (p.color[1] * 15.0) as u8, (p.color[2] * 15.0) as u8, p.glow.round().min(8.0) as u8, level);
-        let handle = art
-            .puff_cache
-            .entry(key)
-            .or_insert_with(|| {
-                let c = Color::srgb(key.0 as f32 / 15.0, key.1 as f32 / 15.0, key.2 as f32 / 15.0).to_linear();
-                let f = key.4 as f32 / 7.0;
-                let (a, mode) = if key.3 == 0 { (0.6 * f, 0.0) } else { (key.3 as f32 * 1.1 * (0.3 + 0.7 * f), 1.0) };
-                puff_mats.add(crate::fx::PuffMaterial { params: crate::fx::PuffParams { color: Vec4::new(c.red, c.green, c.blue, a), mode: Vec4::new(mode, 0.0, 0.0, 0.0) } })
-            })
-            .clone();
-        if mat.0 != handle {
-            mat.0 = handle;
+        // Colour (sRGB, 6 bits a channel) and strength (opacity for smoke, brightness for
+        // fire) packed into the puff's tag; smoke and fire each share one material.
+        let strength = if glowing { p.glow.min(8.0) * 1.1 * (0.3 + 0.7 * fade) } else { 0.6 * fade };
+        let q = |v: f32| ((v.clamp(0.0, 1.0) * 63.0).round() as u32) & 63;
+        let tag = q(p.color[0]) | (q(p.color[1]) << 6) | (q(p.color[2]) << 12) | ((((strength / 16.0).clamp(0.0, 1.0) * 16383.0).round() as u32) << 18);
+        tag_c.set_if_neq(bevy::render::mesh::MeshTag(tag));
+        let handle = if glowing { &art.puff_fire } else { &art.puff_smoke };
+        if mat.0 != *handle {
+            mat.0 = handle.clone();
         }
-    }
+    });
 }
 
 /// Bullets in flight as glowing tracer streaks: long and thin along their flight, bright
 /// enough for the bloom to give them a flare.
 pub fn sync_tracers(sim: Res<Sim>, art: Res<Art>, mut q: Query<(&TracerVis, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>)>) {
     let live: Vec<&Bullet> = sim.bullets.iter().filter(|b| !b.dead).collect();
-    for (tv, mut t, mut vis, mut mat) in &mut q {
+    q.par_iter_mut().for_each(|(tv, mut t, mut vis, mut mat)| {
         let Some(b) = live.get(tv.0) else {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
-            continue;
+            return;
         };
-        *vis = Visibility::Visible;
+        vis.set_if_neq(Visibility::Visible);
         let speed = b.vel.length().max(1.0);
         let dir = b.vel / speed;
         let (length, width, which) = if b.kind == Kind::Plasma { (14.0, 3.2, 2) } else { ((speed * 0.025).clamp(8.0, 28.0), 0.9, if b.side == Side::Player { 0 } else { 1 }) };
@@ -838,7 +853,7 @@ pub fn sync_tracers(sim: Res<Sim>, art: Res<Art>, mut q: Query<(&TracerVis, &mut
         if mat.0 != art.tracer_mats[which] {
             mat.0 = art.tracer_mats[which].clone();
         }
-    }
+    });
 }
 
 /// A few point lights that follow the newest flashes (impacts, explosions).
@@ -1129,7 +1144,7 @@ pub fn update_tunnel(
             match &sim.transition {
                 Some(Transition::Hyper { phase: 0, t: tw, window: at, .. }) => {
                     let toward = (*at - player.pos).normalize_or(player.forward());
-                    let size = player.radius() * 4.5 + 260.0;
+                    let size = player.radius() * 11.0 + 680.0;
                     let open = (tw / 1.6).min(1.0);
                     // Brighter and brighter as the ship closes in.
                     let near = (tw - HYPER_ARC_START - HYPER_ARC_TIME * 0.6).min(HYPER_ARC_TIME * 0.4).max(0.0);
