@@ -239,14 +239,15 @@ fn flight_input(
     // Q / E: throttle up / down. The ship then moves along its own axes: forward at the set
     // speed, up/down (R/F) and sideways (Z/C).
     c.throttle = axis(&[KeyCode::KeyQ], &[KeyCode::KeyE]);
-    // Q / E set the speed. W / S (and the up / down arrows) pitch like a flight stick:
-    // W pushes the nose down, S pulls it up.
+    // R / F set the speed (it holds); W / S pitch like a flight stick (W nose down); A / D
+    // turn; Q / E roll; Space / Ctrl move up and down; Z / C slide sideways.
+    c.throttle = axis(&[KeyCode::KeyR], &[KeyCode::KeyF]);
     c.thrust = test.thrust;
     c.yaw = axis(&[KeyCode::KeyD], &[KeyCode::KeyA]);
     c.pitch = axis(&[KeyCode::KeyS, KeyCode::ArrowDown], &[KeyCode::KeyW, KeyCode::ArrowUp]);
-    c.roll = axis(&[KeyCode::ArrowRight], &[KeyCode::ArrowLeft]);
+    c.roll = axis(&[KeyCode::KeyE, KeyCode::ArrowRight], &[KeyCode::KeyQ, KeyCode::ArrowLeft]);
     c.strafe = axis(&[KeyCode::KeyC], &[KeyCode::KeyZ]);
-    c.lift = axis(&[KeyCode::KeyR, KeyCode::Space], &[KeyCode::KeyF, KeyCode::ControlLeft]);
+    c.lift = axis(&[KeyCode::Space], &[KeyCode::ControlLeft]);
     c.fire = buttons.pressed(MouseButton::Left) || test.fire;
     c.missiles = buttons.pressed(MouseButton::Right) || keys.pressed(KeyCode::ShiftLeft) || test.missiles;
     sim.controls = c;

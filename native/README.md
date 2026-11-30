@@ -115,11 +115,11 @@ Stargate, or by hyperdrive on the bigger ships.
 | Mouse | Swing the camera around the ship; guns, turrets and missiles aim at the crosshair in the middle (the ship is flown with the keyboard) |
 | Left mouse | Fire guns |
 | Right mouse / Shift | Missiles and drones |
-| Q / E | Speed up / slow down (the ship holds the speed you set) |
+| R / F | Speed up / slow down (the ship holds the speed you set) |
 | W / S (Up / Down arrows) | Nose down / up, like a flight stick |
 | A / D | Turn left / right |
-| Left / Right arrows | Roll |
-| R / F (Space / Ctrl) | Move up / down |
+| Q / E (Left / Right arrows) | Roll left / right |
+| Space / Ctrl | Move up / down |
 | Z / C | Slide left / right |
 | X | Stabilizer on/off |
 | H | Shields up/down (lower them to collect ore with the tractor) |

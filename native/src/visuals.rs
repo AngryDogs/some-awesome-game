@@ -405,7 +405,7 @@ pub fn build_system(
         // The city shield works like the ships' shields: invisible until something strikes
         // it, then glowing where it was hit, with a wave running round the bubble.
         let mut city_shield = crate::fx::ShieldMaterial::new([0.35, 0.6, 1.0], 0.0, 0.0, 1.0);
-        city_shield.params.color.w = 0.8;
+        city_shield.params.color.w = 0.45;
         let bubble = shield_mats.add(city_shield);
         commands
             .spawn((Transform::from_translation(st), Visibility::Visible, SystemVis))
@@ -671,7 +671,7 @@ pub fn update_ship_fx(
     for cs in &city {
         if let Some(m) = mats.get_mut(&cs.0) {
             let p = &mut m.params;
-            p.state.x = (sim.city_flash / SHIELD_FLASH_TIME).max(0.0) * 0.12;
+            p.state.x = (sim.city_flash / SHIELD_FLASH_TIME).max(0.0) * 0.06;
             for (k, slot) in p.hits.iter_mut().enumerate() {
                 *slot = match sim.city_hits.get(k) {
                     Some((dir, age)) => dir.extend(*age),
@@ -1023,17 +1023,18 @@ pub fn update_camera(
     // Hyperspace jump: cut to a camera off to the side, behind and above the ship, with the
     // window opening further ahead; it drifts slowly while the ship flies into the vortex.
     if let Some(Transition::Hyper { phase: 0, t: tw, window, from, .. }) = &sim.transition {
-        // Jumping in, as on screen: the camera holds just behind and beside the ship, the
-        // window ahead, and watches it cruise away and rush in.
+        // Jumping in, as on screen: the camera holds close behind and beside the ship, the
+        // window far ahead, and watches it fly away into it.
         let d = *window - *from;
         let len = d.length().max(1.0);
         let fwd = d / len;
         let side = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
         let up = side.cross(fwd).normalize_or(Vec3::Y);
-        let r = p.radius() + 20.0;
-        let pos = *from - fwd * (r * 3.2 - tw * r * 0.15) + side * r * 2.2 + up * r * 1.1;
+        let r = p.radius() + 8.0;
+        let _ = tw;
+        let pos = *from - fwd * r * 2.6 + side * r * 1.5 + up * r * 0.7;
         let target = if p.hidden { *window } else { p.pos };
-        let look = target.lerp(*window, 0.35);
+        let look = target.lerp(*window, 0.3);
         t.translation = pos;
         t.look_at(look, up);
         rig.rot = t.rotation;
@@ -1128,13 +1129,13 @@ pub fn update_tunnel(
             match &sim.transition {
                 Some(Transition::Hyper { phase: 0, t: tw, window: at, .. }) => {
                     let toward = (*at - player.pos).normalize_or(player.forward());
-                    let size = player.radius() * 3.0 + 140.0;
+                    let size = player.radius() * 4.5 + 260.0;
                     let open = (tw / 1.6).min(1.0);
                     // Brighter and brighter as the ship closes in.
                     let near = (tw - HYPER_ARC_START - HYPER_ARC_TIME * 0.6).min(HYPER_ARC_TIME * 0.4).max(0.0);
                     // After the ship is through: the ring of smoke.
                     let ring = ((tw - HYPER_ARC_START - HYPER_ARC_TIME) / HYPER_RING_TIME).clamp(0.0, 1.0);
-                    Some((*at, toward, size, open * open * (3.0 - 2.0 * open), 1.3 + near * 1.6, ring))
+                    Some((*at, toward, size, open * open * (3.0 - 2.0 * open), 2.0 + near * 1.8, ring))
                 }
                 _ => None,
             }

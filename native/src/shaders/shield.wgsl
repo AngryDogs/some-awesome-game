@@ -46,8 +46,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
             let fade = 1.0 - h.w;
             // The splash.
             let core = exp(-ang * ang / (0.012 + h.w * 0.06));
-            glow += core * fade * fade * 3.5;
-            heat += core * fade;
+            glow += core * fade * fade * 1.3;
+            heat += core * fade * 0.5;
             // The rings: the leading ring at `front`, the ones behind it fainter.
             let front = h.w * 2.4;
             let behind = front - ang;
@@ -57,7 +57,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
             let spread = exp(-ang * 1.6) * fade * fade;
             // A slight wobble so the rings aren't perfect circles.
             let wobble = 0.85 + 0.3 * mist;
-            wave += rings * spread * wobble * 1.8;
+            wave += rings * spread * wobble * 0.9;
         }
     }
     let flash = shield.state.x;

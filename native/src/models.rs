@@ -140,7 +140,7 @@ pub fn mount_position(hull: &HullDef, slot: &crate::data::Slot) -> Vec3 {
 /// stern.
 /// Engines that sit in real nozzles on the model, as (centre, radius) in the model's
 /// normalised frame, measured from each model's stern. Only these get exhaust plumes: ships
-/// without visible engines (Ha'tak, Death Glider, Puddle Jumper, Asgard, Aurora) have none.
+/// without visible engines (Ha'tak, Death Glider, Asgard, Aurora) have none.
 /// The BC-304 has two big round engines under the main hull's stern, two small ones beside
 /// them, and two on the back of each hangar pod.
 fn model_nozzles(hull: &str) -> &'static [([f32; 3], f32)] {
@@ -158,6 +158,8 @@ fn model_nozzles(hull: &str) -> &'static [([f32; 3], f32)] {
             ([-0.478, -0.012, 0.12], 0.013),
             ([-0.478, -0.012, -0.12], 0.013),
         ],
+        // Puddle Jumper: one engine at the back of each drive pod.
+        "jumper" => &[([-0.456, -0.075, 0.268], 0.026), ([-0.456, -0.075, -0.268], 0.026)],
         // Al'kesh: two engines at the back of the wings.
         "alkesh" => &[([-0.48, -0.075, 0.164], 0.045), ([-0.48, -0.075, -0.164], 0.045)],
         "x304" => &[

@@ -59,6 +59,26 @@ fn fbm(p: vec2<f32>) -> f32 {
     return s;
 }
 
+// Thin branching veins: ridged noise (sharp creases where the noise crosses its middle),
+// several octaves, in polar coordinates stretched outward so the veins radiate and curl.
+fn veins(ang: f32, r: f32, warp: vec2<f32>, t: f32) -> f32 {
+    var s = 0.0;
+    var amp = 1.0;
+    var na = 24.0;
+    var nr = 3.0;
+    let lr = log(max(r, 0.01));
+    for (var i = 0; i < 4; i++) {
+        let a = ang + warp.x * (0.05 + 0.04 * f32(i)) * r;
+        let n = noise_wrap(vec2<f32>(a * na, lr * nr - t * (0.25 + 0.1 * f32(i)) + warp.y * 2.0 + f32(i) * 3.7), na);
+        let ridge = 1.0 - abs(n * 2.0 - 1.0);
+        s += pow(ridge, 10.0 + 4.0 * f32(i)) * amp;
+        amp *= 0.7;
+        na *= 2.0;
+        nr *= 1.8;
+    }
+    return s;
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let t = globals.time * travel.mode.z;
@@ -100,47 +120,54 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let cream = vec3<f32>(1.0, 0.98, 0.9);
         let pale = vec3<f32>(0.72, 0.85, 0.66);
         let green = vec3<f32>(0.45, 0.62, 0.4);
-        // Smoky tendrils: domain-warped noise stretched outward, curling as they go.
-        let warp = vec2<f32>(fbm(q * 3.0 + vec2<f32>(t * 0.12, 0.0)), fbm(q * 3.0 + vec2<f32>(5.2, -t * 0.1))) - 0.5;
-        let qa = ang + warp.x * 0.12 * r;
-        let tendril_a = noise_wrap(vec2<f32>(qa * 46.0, r * 2.2 - t * 0.5 + warp.y * 1.5), 46.0);
-        let tendril_b = noise_wrap(vec2<f32>((qa + 0.31) * 90.0, r * 4.0 - t * 0.8), 90.0);
-        let tendrils = (pow(tendril_a, 5.0) * 1.3 + pow(tendril_b, 9.0) * 0.9) * exp(-r / (0.3 * reach)) * smoothstep(0.02, 0.1, r);
-        // Fine filaments, a glow and the core.
-        let fine = noise_wrap(vec2<f32>((qa + warp.y * 0.05) * 320.0, r * 3.5 - t * 1.2), 320.0);
-        let filaments = pow(fine, 14.0) * 2.0 * exp(-r / (0.28 * reach)) * smoothstep(0.03, 0.12, r);
-        let wisps = fbm(q * 4.0 + warp * 2.0 + vec2<f32>(t * 0.15, -t * 0.1));
-        let halo = exp(-r * r / (0.2 * reach * reach)) * (0.5 + wisps * 0.8);
-        let core = exp(-r * r / (0.016 * (0.4 + open * 0.6)));
+        // Domain warp shared by the veins, wisps and the smoke ring, so they curl together.
+        let warp = vec2<f32>(fbm(q * 2.5 + vec2<f32>(t * 0.1, 0.0)), fbm(q * 2.5 + vec2<f32>(5.2, -t * 0.08))) - 0.5;
+        let warp2 = vec2<f32>(fbm(q * 7.0 + warp * 3.0), fbm(q * 7.0 + vec2<f32>(1.7, 9.2) - warp * 3.0)) - 0.5;
+        let w = warp + warp2 * 0.5;
+        // A web of thin bright veins radiating from the core, fading with distance.
+        let vein = veins(ang, r, w, t) * exp(-r / (0.3 * reach)) * smoothstep(0.03, 0.12, r);
+        // Soft smoky wisps between them.
+        let wisps = fbm(q * 3.0 + w * 2.5 + vec2<f32>(t * 0.12, -t * 0.08));
+        let smoke_in = smoothstep(0.35, 0.75, wisps) * exp(-r / (0.22 * reach)) * smoothstep(0.02, 0.1, r);
+        // The big soft bloom and the glaring core.
+        let halo = exp(-r * r / (0.09 * reach * reach)) * 0.9 + exp(-r / (0.2 * reach)) * 0.35;
+        let core = exp(-r * r / (0.012 * (0.4 + open * 0.6)));
         // Lightning: many thin, jagged, forking bolts, each lasting a few frames.
         var bolts = 0.0;
-        let frame = floor(globals.time * 12.0);
-        for (var k = 0; k < 22; k++) {
+        let frame = floor(globals.time * 14.0);
+        for (var k = 0; k < 30; k++) {
             let kf = f32(k) + travel.mode.z * 7.0;
             let seed = vec2<f32>(kf * 3.17, frame + kf * 1.3);
             let a0 = hash(seed);
             let reach_k = 0.3 + 0.7 * hash(seed + 5.0);
-            let jag = (fbm(vec2<f32>(r * 11.0 + kf * 4.0, frame * 0.7)) - 0.5) * 0.18 + (noise(vec2<f32>(r * 60.0, kf + frame)) - 0.5) * 0.035;
+            let jag = (fbm(vec2<f32>(r * 11.0 + kf * 4.0, frame * 0.7)) - 0.5) * 0.18 + (noise(vec2<f32>(r * 70.0, kf + frame)) - 0.5) * 0.03;
             let d = abs(fract(ang - a0 - jag * r + 0.5) - 0.5) * 6.2831853 * r;
-            let width = 0.0015 + 0.003 * (1.0 - r);
-            let on = step(0.25, hash(seed + 11.0)) * (1.0 - smoothstep(reach_k * reach * 0.7, reach_k * reach, r)) * smoothstep(0.03, 0.08, r);
-            bolts += (exp(-d * d / (width * width)) + 0.2 * exp(-d * d / (width * width * 12.0))) * on;
-            let fork_at = 0.2 + 0.35 * hash(seed + 17.0);
+            let width = 0.0009 + 0.0018 * (1.0 - r);
+            let on = step(0.35, hash(seed + 11.0)) * (1.0 - smoothstep(reach_k * reach * 0.7, reach_k * reach, r)) * smoothstep(0.04, 0.09, r);
+            bolts += (exp(-d * d / (width * width)) + 0.15 * exp(-d * d / (width * width * 14.0))) * on;
+            let fork_at = 0.15 + 0.35 * hash(seed + 17.0);
             let fa = a0 + jag * r + (hash(seed + 23.0) - 0.5) * 0.08 * (r - fork_at) / max(r, 0.01);
             let fd = abs(fract(ang - fa + 0.5) - 0.5) * 6.2831853 * r;
-            let fork_on = on * step(fork_at, r) * step(0.4, hash(seed + 29.0)) * (1.0 - smoothstep(fork_at + 0.15, fork_at + 0.32, r));
-            bolts += exp(-fd * fd / (width * width * 0.6)) * fork_on * 0.8;
+            let fork_on = on * step(fork_at, r) * step(0.35, hash(seed + 29.0)) * (1.0 - smoothstep(fork_at + 0.12, fork_at + 0.3, r));
+            bolts += exp(-fd * fd / (width * width * 0.5)) * fork_on * 0.7;
         }
-        let sparkle = step(0.985, hash(floor(q * 180.0) + frame)) * exp(-r * 3.0) * 1.5;
-        let burst = pale * halo * 0.9 + pale * tendrils * 1.4 + cream * filaments + cream * core * 6.0 + vec3<f32>(0.92, 0.97, 1.0) * bolts * 4.5 + cream * sparkle;
+        let sparkle = step(0.99, hash(floor(q * 220.0) + frame)) * exp(-r * 3.0) * 1.2;
+        let burst = pale * halo * 1.1 + pale * smoke_in * 0.5 + mix(pale, cream, 0.5) * vein * 1.3 + cream * core * 6.0 + vec3<f32>(0.92, 0.97, 1.0) * bolts * 3.0 + cream * sparkle;
         // The ring of smoke round a dark hole, spreading as it thins.
         let ring_r = 0.38 + ring_k * 0.22;
-        let smoke = fbm(q * 3.5 + warp * 3.0 + vec2<f32>(t * 0.2, 0.0)) * 0.6 + fbm(q * 9.0 - warp * 2.0) * 0.4;
+        let smoke = fbm(q * 3.5 + w * 3.0 + vec2<f32>(t * 0.2, 0.0)) * 0.6 + fbm(q * 9.0 - w * 2.0) * 0.4;
         let band = exp(-pow((r - ring_r - (smoke - 0.5) * 0.25) / (0.14 + ring_k * 0.08), 2.0));
         let wisp = smoothstep(0.35, 0.8, smoke);
-        let ring = (pale * 0.7 + green * 0.6) * band * (0.4 + wisp * 1.1) * (1.0 - ring_k * 0.85);
+        let fine_n = fbm(q * 16.0 + w * 6.0);
+        let strands = pow(1.0 - abs(fine_n * 2.0 - 1.0), 6.0);
+        let ring = (pale * 0.7 + green * 0.6) * band * (0.25 + wisp * 0.9 + strands * 0.9) * (1.0 - ring_k * 0.85);
         c = mix(burst, ring + burst * 0.15, smoothstep(0.0, 0.35, ring_k));
-        c *= (1.0 - smoothstep(0.78, 1.0, r)) * smoothstep(0.0, 0.05, open);
+        // A ragged outline, not a clean disc: the edge reaches out and pulls in with the smoke,
+        // and the glow inside falls off well before the quad's edge.
+        let edge_n = fbm_wrap(vec2<f32>(ang * 9.0, t * 0.15 + w.y * 2.0), 9.0) * 0.7 + fbm_wrap(vec2<f32>(ang * 31.0, 3.3 + t * 0.2), 31.0) * 0.3;
+        let edge = 0.45 + edge_n * 0.5;
+        let shape = 1.0 - smoothstep(edge * 0.55, edge, r);
+        c *= shape * (1.0 - smoothstep(0.85, 0.99, r)) * smoothstep(0.0, 0.05, open);
     }
     // Additive: Bevy blends "add" as premultiplied alpha, so alpha must be 0.
     return vec4<f32>(c * intensity, 0.0);

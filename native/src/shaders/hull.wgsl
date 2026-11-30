@@ -151,12 +151,21 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
         out.color = mix(out.color, hull.accent.rgb * mix(0.55, 0.75, fbm3(q * 40.0)), engine);
         out.rough = mix(out.rough, 0.35, engine) + second * 0.1;
         out.color *= mix(1.04, 0.82, 1.0 - smoothstep(-0.1, 0.02, q.y));
-        // The cockpit canopy: dark tinted glass with its frame, a faint glow inside.
-        let canopy = smoothstep(0.06, 0.09, q.x) * (1.0 - smoothstep(0.3, 0.34, q.x)) * smoothstep(0.075, 0.095, q.y) * (1.0 - smoothstep(0.06, 0.08, abs(q.z)));
-        let frame = line(abs(fract(q.x * 14.0) - 0.5) / 14.0 * size * 60.0, seam_w * 2.0, aa);
-        out.color = mix(out.color, vec3<f32>(0.03, 0.05, 0.08) + frame * 0.2, canopy);
-        out.rough = mix(out.rough, 0.06, canopy);
-        out.glow = vec3<f32>(0.25, 0.45, 0.7) * canopy * (1.0 - frame) * 0.15;
+        // The cockpit canopy (measured from the mesh): the pointed, framed glass just behind
+        // the nose tip, x 0.19..0.42, narrowing toward the nose, on the top and the sloping
+        // sides. Dark tinted glass split by a centre bar, a cross bar between the two seats
+        // and a rim, the cockpit glowing faintly inside.
+        let ck = clamp((q.x - 0.19) / 0.23, 0.0, 1.0);
+        let half_w = mix(0.066, 0.034, ck);
+        let floor_y = mix(0.05, 0.02, ck);
+        let canopy = smoothstep(0.185, 0.2, q.x) * (1.0 - smoothstep(0.41, 0.425, q.x))
+            * (1.0 - smoothstep(half_w - 0.006, half_w, abs(q.z))) * smoothstep(floor_y, floor_y + 0.008, q.y);
+        let rim_d = min(min(q.x - 0.19, 0.42 - q.x), min(half_w - abs(q.z), q.y - floor_y));
+        let bars = min(min(abs(q.z), abs(q.x - 0.3)), abs(q.x - 0.36) + step(0.02, abs(q.z)));
+        let frame = max(line(bars * size * 25.0, seam_w * 1.6, aa), line(rim_d * size * 25.0, seam_w * 2.0, aa));
+        out.color = mix(out.color, mix(vec3<f32>(0.008, 0.012, 0.02), out.color * 0.7, frame), canopy);
+        out.rough = mix(out.rough, mix(0.18, 0.45, frame), canopy);
+        out.glow = vec3<f32>(0.35, 0.55, 0.8) * canopy * (1.0 - frame) * 0.04;
     } else if (style == 1) {
         // Puddle Jumper: big smooth panels of brushed metal with darker edges, crossed by
         // deep grooves along the hull that step up and down.
@@ -178,13 +187,19 @@ fn paint(p2: vec2<f32>, q: vec3<f32>, side: f32, aa: f32, seed: f32) -> Paint {
         out.color = mix(out.color, out.color * 1.25, groove_rim * 0.6);
         out.height = -groove * 2.0 - seams + groove_rim * 0.4;
         out.rough = clamp(out.rough + (big.id - 0.5) * 0.25 + groove * 0.3, 0.2, 1.0);
-        // The windscreen across the nose: dark blue-tinted glass, the cockpit glowing faintly
-        // behind it, inside a lighter frame.
-        let screen = smoothstep(0.42, 0.45, q.x) * smoothstep(-0.05, -0.02, q.y) * (1.0 - smoothstep(0.11, 0.13, q.y));
-        out.color = mix(out.color, out.color * 1.18, smoothstep(0.39, 0.42, q.x) * (1.0 - screen));
-        out.color = mix(out.color, vec3<f32>(0.03, 0.06, 0.1), screen);
+        // The windscreen filling the sloped nose (measured from the mesh: the nose spans
+        // 0.2 either side): dark blue-tinted glass in a lighter frame, the cockpit glowing
+        // faintly behind it.
+        let screen = smoothstep(0.33, 0.36, q.x) * smoothstep(-0.05, -0.03, q.y) * (1.0 - smoothstep(0.055, 0.07, q.y)) * (1.0 - smoothstep(0.155, 0.175, abs(q.z)));
+        let rim = smoothstep(0.3, 0.33, q.x) * (1.0 - screen) * step(-0.07, q.y) * step(q.y, 0.075) * step(abs(q.z), 0.19);
+        out.color = mix(out.color, out.color * 1.25, rim);
+        out.color = mix(out.color, vec3<f32>(0.02, 0.05, 0.09), screen);
         out.rough = mix(out.rough, 0.05, screen);
-        out.glow = vec3<f32>(1.0, 0.75, 0.45) * screen * 0.12;
+        out.glow = vec3<f32>(1.0, 0.78, 0.5) * screen * 0.05;
+        // The drive pods (low on each side, towards the stern): glowing slots along them.
+        let pod = step(0.235, abs(q.z)) * step(q.y, -0.005) * step(-0.46, q.x) * step(q.x, -0.01);
+        let slot = line(abs(fract(q.x * 22.0) - 0.5) / 22.0 * size * 60.0, size * 0.06, aa) * step(abs(q.y + 0.075), 0.03);
+        out.glow += vec3<f32>(0.5, 0.75, 1.0) * pod * slot * 1.2;
     } else if (style == 2 || style == 3) {
         // X-303 / Aurora: irregular plates of mixed shade, busy detail on some.
         let aurora = f32(style == 3);
