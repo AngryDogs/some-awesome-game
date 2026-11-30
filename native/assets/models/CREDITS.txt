@@ -1,12 +1,10 @@
-3D models from Sketchfab (https://sketchfab.com), used under their Creative Commons licenses.
-They were rotated, rescaled, simplified and had their textures resized for the game.
+3D models from Sketchfab (https://sketchfab.com), used under their Creative Commons licenses,
+and the game's own models. They were rotated, rescaled, simplified and had their textures
+resized for the game.
 
-x302: "302 - SG1" by rossrobotics, CC BY 4.0
-    https://sketchfab.com/3d-models/5aa8f0a3634c44d2ae42a04c44437ec3
-glider: "Inspired by Stargate SG-1: Goa'Uld Death Glider" by ska-ara, CC BY-NC-SA 4.0
-    https://sketchfab.com/3d-models/814874dcf1334df38727c2132454787d
-jumper: "Puddle Jumper - Stargate SG1" by rossrobotics, CC BY 4.0
-    https://sketchfab.com/3d-models/1bcbde7bf7044592a5b444ffb7c0a658
+x302: "SL-3" by the game's author, own work
+glider: "Pathos" by the game's author, own work
+jumper: "Meera" by the game's author, own work
 x303: "X303 - SG" by rossrobotics, CC BY 4.0
     https://sketchfab.com/3d-models/75cdc6dbb9f94b0bbab2c611e65381ca
 alkesh: "Inspired By Stargate SG-1: Goa'Uld Alkesh" by ska-ara, CC BY-NC-SA 4.0

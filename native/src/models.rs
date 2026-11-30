@@ -140,13 +140,15 @@ pub fn mount_position(hull: &HullDef, slot: &crate::data::Slot) -> Vec3 {
 /// stern.
 /// Engines that sit in real nozzles on the model, as (centre, radius) in the model's
 /// normalised frame, measured from each model's stern. Only these get exhaust plumes: ships
-/// without visible engines (Ha'tak, Death Glider, Asgard, Aurora) have none.
+/// without visible engines (Ha'tak, Asgard, Aurora) have none.
 /// The BC-304 has two big round engines under the main hull's stern, two small ones beside
 /// them, and two on the back of each hangar pod.
 fn model_nozzles(hull: &str) -> &'static [([f32; 3], f32)] {
     match hull {
-        // F-302: the main engine and the two nacelles.
-        "x302" => &[([-0.494, 0.026, 0.0], 0.042), ([-0.445, 0.005, 0.209], 0.026), ([-0.445, 0.005, -0.209], 0.026)],
+        // SL-3: two big engines at the stern and a smaller one at the back of each nacelle.
+        "x302" => &[([-0.499, -0.004, 0.069], 0.04), ([-0.499, -0.004, -0.069], 0.04), ([-0.388, -0.012, 0.187], 0.027), ([-0.388, -0.012, -0.187], 0.027)],
+        // Pathos: an engine at the back of each pod.
+        "glider" => &[([-0.463, 0.005, 0.29], 0.05), ([-0.463, 0.005, -0.29], 0.05)],
         // X-303: two big engines low at the stern and a row of small ones above them.
         "x303" => &[
             ([-0.488, -0.135, 0.069], 0.042),
@@ -158,8 +160,14 @@ fn model_nozzles(hull: &str) -> &'static [([f32; 3], f32)] {
             ([-0.478, -0.012, 0.12], 0.013),
             ([-0.478, -0.012, -0.12], 0.013),
         ],
-        // Puddle Jumper: one engine at the back of each drive pod.
-        "jumper" => &[([-0.456, -0.075, 0.268], 0.026), ([-0.456, -0.075, -0.268], 0.026)],
+        // Meera: a slit ion drive across the stern, as a row of small plumes.
+        "jumper" => &[
+            ([-0.5, -0.018, 0.0], 0.012),
+            ([-0.5, -0.018, 0.055], 0.012),
+            ([-0.5, -0.018, -0.055], 0.012),
+            ([-0.5, -0.018, 0.11], 0.012),
+            ([-0.5, -0.018, -0.11], 0.012),
+        ],
         // Al'kesh: two engines at the back of the wings.
         "alkesh" => &[([-0.48, -0.075, 0.164], 0.045), ([-0.48, -0.075, -0.164], 0.045)],
         "x304" => &[
@@ -263,10 +271,9 @@ pub fn hull_plating(hull: &HullDef) -> Plating {
     let warm = [1.0, 0.78, 0.5];
     let cold = [0.7, 0.85, 1.0];
     let (style, base, accent, roughness, metallic, plate, bump, lights, windows) = match hull.id.as_str() {
-        // Light grey airframe, dark grey nose cone and engines.
-        "x302" => (0.0, [0.52, 0.54, 0.56], [0.2, 0.21, 0.23], 0.5, 0.15, 1.6, 0.35, cold, 0.0),
-        // Grey-olive skin, dark grooves.
-        "jumper" => (1.0, [0.36, 0.36, 0.31], [0.12, 0.12, 0.1], 0.5, 0.15, 1.4, 0.4, cold, 0.0),
+        // The game's own fighters (SL-3, Pathos, Meera) come fully painted: they keep their
+        // materials (style -1), only their lamps and engine glows are made to shine.
+        "x302" | "glider" | "jumper" => (OWN_MATERIALS, [1.0; 3], [1.0; 3], 0.5, 0.5, 1.0, 0.0, cold, 0.0),
         // Weathered dark naval grey with lighter plates, cold-white windows.
         "x303" => (2.0, [0.22, 0.23, 0.24], [0.33, 0.34, 0.35], 0.7, 0.1, 5.0, 0.5, cold, 0.5),
         // Gunmetal with rust-brown plating, a few warm lights.
@@ -299,6 +306,9 @@ pub fn hull_plating(hull: &HullDef) -> Plating {
     })
 }
 
+/// Plating style for models that keep their own materials.
+pub const OWN_MATERIALS: f32 = -1.0;
+
 /// Marks the gate model so its ring spins and its chevron lights follow the dialing.
 #[derive(Component)]
 pub struct GateModel;
@@ -327,11 +337,40 @@ pub fn fix_new_parts(
     parents: Query<&ChildOf>,
     platings: Query<&Plating>,
     gates: Query<&GateModel>,
-    mats: Res<Assets<StandardMaterial>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
     mut hull_mats: ResMut<Assets<crate::fx::HullMaterial>>,
     mut painted: Local<HashMap<u64, Handle<crate::fx::HullMaterial>>>,
+    mut glowing: Local<HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>>>,
 ) {
     for (e, mat, mat_name) in &new_meshes {
+        if let Some((_, plating)) = ancestor(e, &parents, &platings).filter(|(_, p)| p.0.shape.y == OWN_MATERIALS) {
+            // Own materials: glTF emissive colours are in plain 0..1 units, which the
+            // camera's exposure would dim to nothing. Lamps and engine glows get an emissive
+            // that ignores exposure (alpha 0), bright enough to bloom.
+            let _ = plating;
+            let handle = match glowing.get(&mat.0.id()) {
+                Some(h) => Some(h.clone()),
+                None => {
+                    let lit = mats.get(&mat.0).filter(|m| m.emissive.red + m.emissive.green + m.emissive.blue > 0.01).map(|m| {
+                        let e = m.emissive;
+                        let mut lit = m.clone();
+                        lit.emissive = LinearRgba::new(e.red * 3.0, e.green * 3.0, e.blue * 3.0, 0.0);
+                        lit
+                    });
+                    lit.map(|lit| {
+                        let h = mats.add(lit);
+                        glowing.insert(mat.0.id(), h.clone());
+                        // The brightened material maps to itself, so it is never brightened twice.
+                        glowing.insert(h.id(), h.clone());
+                        h
+                    })
+                }
+            };
+            if let Some(handle) = handle.filter(|h| *h != mat.0) {
+                commands.entity(e).insert(MeshMaterial3d(handle));
+            }
+            continue;
+        }
         if let Some((root, plating)) = ancestor(e, &parents, &platings) {
             let untextured = mats.get(&mat.0).is_some_and(|m| m.base_color_texture.is_none());
             let windows_only = plating.0.shape.y > 4.5;

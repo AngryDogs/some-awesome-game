@@ -2,7 +2,11 @@
 // frame (+X bow, +Y up, +Z starboard), centres it, scales it to 1 unit along X, simplifies
 // heavy meshes and shrinks textures. Output: assets/models/<name>.glb
 //
-//   cd tools/models && npm install && node prepare-models.mjs <folder with downloads>
+//   cd tools/models && npm install && node prepare-models.mjs <folder with downloads> [names...]
+//
+// With names given, only those models are prepared (the others' entries in the manifest are
+// kept). A model with a "file" entry in models.json is read from that path (relative to the
+// download folder) instead: the game's own models, not from Sketchfab.
 //
 // The download folder holds <name>.glb files as listed in models.json (see README there).
 // If it also holds a <name>/scene.gltf (Sketchfab's "glTF" download, unzipped), that is
@@ -11,7 +15,7 @@
 
 import { NodeIO, getBounds } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-import { weld, simplify, dedup, prune, textureCompress, compactPrimitive, normals, flatten, clearNodeTransform } from '@gltf-transform/functions';
+import { weld, simplify, dedup, prune, textureCompress, compactPrimitive, normals, flatten, join, clearNodeTransform } from '@gltf-transform/functions';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 import fs from 'node:fs';
@@ -21,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const models = JSON.parse(fs.readFileSync(path.join(here, 'models.json'), 'utf8'));
 const source = process.argv[2];
+const only = process.argv.slice(3);
 const outDir = path.join(here, '..', '..', 'assets', 'models');
 fs.mkdirSync(outDir, { recursive: true });
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
@@ -181,10 +186,12 @@ function triangles(doc) {
   return Math.round(n);
 }
 
-const manifest = {};
+const manifestPath = path.join(outDir, 'manifest.json');
+const manifest = only.length && fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {};
 for (const [name, cfg] of Object.entries(models)) {
+  if (only.length && !only.includes(name)) continue;
   const full = path.join(source, name, 'scene.gltf');
-  const file = fs.existsSync(full) ? full : path.join(source, `${name}.glb`);
+  const file = cfg.file ? path.join(source, cfg.file) : fs.existsSync(full) ? full : path.join(source, `${name}.glb`);
   if (!fs.existsSync(file)) { console.log(`skip ${name}: ${file} missing`); continue; }
   const doc = await io.read(file);
   const root = doc.getRoot();
@@ -224,6 +231,9 @@ for (const [name, cfg] of Object.entries(models)) {
     }
   }
   const ops = [dedup(), weld(), dedupTriangles()];
+  // Models built from many small parts: merge the parts that share a material into one
+  // mesh each (one draw call per material instead of one per part).
+  if (cfg.join) ops.unshift(flatten(), join({ keepNamed: false }));
   if (cfg.triangles && before > cfg.triangles && cfg.sloppy) {
     // Meshes where every triangle has its own vertices (flat-shaded "triangle soup") can't
     // be simplified edge by edge; cluster vertices by position instead.
@@ -265,14 +275,15 @@ for (const [name, cfg] of Object.entries(models)) {
     inner_radius: +innerRadius(doc).toFixed(4),
     ...shapeInfo(doc, dims),
     title: cfg.title, author: cfg.author, license: cfg.license,
-    url: `https://sketchfab.com/3d-models/${cfg.uid}`,
+    url: cfg.uid ? `https://sketchfab.com/3d-models/${cfg.uid}` : '',
   };
   console.log(`${name.padEnd(9)} ${before} -> ${triangles(doc)} triangles, ${dims.map(v => v.toFixed(3)).join(' x ')}, ${(fs.statSync(out).size / 1e6).toFixed(1)} MB`);
 }
 
 // Sizes, the gate's opening and the credits, read by the game (src/models.rs).
-fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-const credits = ['3D models from Sketchfab (https://sketchfab.com), used under their Creative Commons licenses.',
-  'They were rotated, rescaled, simplified and had their textures resized for the game.', '',
-  ...Object.entries(manifest).map(([n, m]) => `${n}: "${m.title}" by ${m.author}, ${m.license}\n    ${m.url}`)];
+fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+const credits = ['3D models from Sketchfab (https://sketchfab.com), used under their Creative Commons licenses,',
+  'and the game\'s own models. They were rotated, rescaled, simplified and had their textures',
+  'resized for the game.', '',
+  ...Object.entries(manifest).map(([n, m]) => `${n}: "${m.title}" by ${m.author}, ${m.license}${m.url ? `\n    ${m.url}` : ''}`)];
 fs.writeFileSync(path.join(outDir, 'CREDITS.txt'), credits.join('\n') + '\n');
