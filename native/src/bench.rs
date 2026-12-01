@@ -44,6 +44,7 @@ pub fn frame_start(mut perf: ResMut<Perf>) {
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
+    mut commands: Commands,
     mut bench: Local<Bench>,
     time: Res<Time>,
     mut perf: ResMut<Perf>,
@@ -55,6 +56,7 @@ pub fn run(
     entities: Query<Entity>,
     window: Query<&Window>,
     mut profile: ResMut<crate::profile::Profile>,
+    mut rig: ResMut<crate::visuals::CameraRig>,
 ) {
     if !bench.checked {
         bench.checked = true;
@@ -64,11 +66,22 @@ pub fn run(
     let Some(seconds) = bench.seconds else { return };
     // SAG_BENCH_SCENE=hyper: a hyperspace jump (out and in) instead of the battle.
     let hyper = std::env::var("SAG_BENCH_SCENE").is_ok_and(|s| s == "hyper");
+    // SAG_BENCH_SCENE=missiles (with SAG_BENCH_SHOTS=<folder>): an SL-3 fires a missile salvo,
+    // every frame saved, to check how fighters launch.
+    let missiles = std::env::var("SAG_BENCH_SCENE").is_ok_and(|s| s == "missiles");
     let dt = time.delta_secs();
     bench.clock += dt;
     let center = window.iter().next().map(|w| Vec2::new(w.width() / 2.0, w.height() / 2.0)).unwrap_or(Vec2::new(800.0, 450.0));
     match bench.stage {
         0 if bench.clock > 1.0 => {
+            if missiles {
+                let mut fits = std::collections::HashMap::new();
+                fits.insert("c".to_string(), crate::profile::Fit { kind: "minigun".into(), level: 1 });
+                fits.insert("wl".to_string(), crate::profile::Fit { kind: "missile".into(), level: 1 });
+                fits.insert("wr".to_string(), crate::profile::Fit { kind: "missile".into(), level: 1 });
+                profile.loadouts.insert("x302".into(), fits);
+                profile.hull = "x302".into();
+            }
             if hyper {
                 // A ship with a hyperdrive.
                 if !profile.owned_hulls.iter().any(|h| h == "asgard") {
@@ -79,6 +92,31 @@ pub fn run(
             pending.0.push(Action::Launch);
             bench.stage = 1;
             bench.clock = 0.0;
+        }
+        1 if missiles && bench.clock > 3.0 => {
+            // Seen from the side, so "forward" and "up" can be told apart.
+            rig.yaw = std::f32::consts::FRAC_PI_2;
+            rig.pitch = 0.0;
+            if let Some(i) = input.as_mut() {
+                i.cursor = Some(center + Vec2::new(250.0, -60.0));
+                i.missiles = true;
+            }
+            bench.stage = 20;
+            bench.clock = 0.0;
+        }
+        20 => {
+            if let Some(i) = input.as_mut() {
+                i.missiles = bench.clock < 0.1;
+            }
+            if let Some(dir) = std::env::var("SAG_BENCH_SHOTS").ok().filter(|_| bench.clock <= 1.6) {
+                let path = format!("{}/missile-{:03}.png", dir, (bench.clock * 100.0) as u32);
+                commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(path));
+            }
+            // A moment for the last screenshots to be saved.
+            if bench.clock > 3.0 {
+                exit.write(AppExit::Success);
+                bench.stage = 3;
+            }
         }
         1 if hyper && bench.clock <= 3.0 => {
             if bench.clock > 1.5 {

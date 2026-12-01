@@ -15,6 +15,8 @@ pub const BULLET_SPEED: f32 = 1400.0;
 pub const PLASMA_SPEED: f32 = 650.0;
 const SECONDARY: f32 = 0.6;
 const MAX_SPEED: f32 = 400.0;
+/// Ships smaller than this are fighters (they dogfight, and fire missiles forward).
+pub const FIGHTER_RADIUS: f32 = 45.0;
 /// Flight pace: ships accelerate and turn at this fraction of their rated figures, for
 /// steadier, less twitchy flying.
 const THRUST_PACE: f32 = 0.55;
@@ -1568,10 +1570,13 @@ impl Sim {
             (None, Some(a)) => a,
             _ => p + s.forward() * 1500.0,
         };
-        // Missiles climb out of their pods for a moment (straight up from the ship, a little
-        // spread), then turn over onto their target. Drones fly straight out.
+        // Fighters fire their missiles straight ahead off the rails, a moment before they
+        // turn onto their target. Bigger ships' missiles climb out of their pods (straight
+        // up from the ship, a little spread), then turn over. Drones fly straight out.
         let (climb, launch_dir, speed) = if kind == Kind::Drone {
             (0.0, dir, 240.0)
+        } else if s.radius() < FIGHTER_RADIUS {
+            (0.3, Self::jitter(s.forward(), 0.03), 180.0)
         } else {
             let up = s.rot * Vec3::Y;
             (0.9, Self::jitter((up * 0.9 + dir * 0.25).normalize_or(up), 0.12), 110.0)
@@ -2380,7 +2385,7 @@ impl Sim {
         let s = &mut self.ships[i];
         let ship_id = s.id;
         let radius = s.radius();
-        let fighter = radius < 45.0;
+        let fighter = radius < FIGHTER_RADIUS;
         let (pos, rot, s_vel) = (s.pos, s.rot, s.vel);
         let hp_frac = s.hp / s.stats.max_hull;
         let (shield, max_shield) = (s.shield, s.stats.max_shield);
@@ -3172,6 +3177,32 @@ mod tests {
         let (end, _, vend, _, done) = hyper_path(from, window, HYPER_ARC_TIME);
         assert!(done && end.distance(window) < 1.0);
         assert!(vend > MAX_SPEED * 50.0 && vend > v3 * 5.0, "{vend}");
+    }
+
+    #[test]
+    fn fighters_fire_missiles_forward_capital_ships_upward() {
+        let profile = Profile::default();
+        let mut sim = Sim::new(&profile);
+        let mut sounds = Sounds::default();
+        for (hull, fighter) in [("x302", true), ("x303", false)] {
+            sim.ships.truncate(1);
+            sim.missiles.clear();
+            sim.spawn_enemy(Some(hull), Some(2), true, &mut sounds);
+            let i = sim.ships.len() - 1;
+            assert_eq!(sim.ships[i].radius() < FIGHTER_RADIUS, fighter, "{hull}");
+            let li = sim.ships[i].launchers.iter().position(|l| l.kind == "missile").expect("a missile launcher");
+            // A ship lying level, nose along +X, aiming off to the side.
+            sim.ships[i].rot = Quat::IDENTITY;
+            sim.ships[i].vel = Vec3::ZERO;
+            let c = Controls { aim_point: Some(sim.ships[i].pos + Vec3::new(0.0, 0.0, 800.0)), ..Default::default() };
+            sim.launch(i, li, Kind::Missile, None, &c, &mut sounds);
+            let m = sim.missiles.last().unwrap();
+            if fighter {
+                assert!(m.dir.x > 0.95, "{hull}: fighter missiles leave along the nose: {:?}", m.dir);
+            } else {
+                assert!(m.dir.y > 0.7, "{hull}: capital missiles climb out first: {:?}", m.dir);
+            }
+        }
     }
 
     #[test]
